@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openui-vi"
+version = "0.1.0"
+description = "Zero-browser, Vim-native terminal OS and OpenUI Lang 1.0 renderer"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "pillow>=10.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Nirikshak01/openui-vi"
+Repository = "https://github.com/Nirikshak01/openui-vi"
+
+[project.scripts]
+openui-vi = "openui_vi.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["openui_vi*"]

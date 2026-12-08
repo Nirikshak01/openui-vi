@@ -1,0 +1,212 @@
+"""Live web & anime/media scraper via zero-dependency async `curl` (Jikan/MAL + AniList + HTML extraction)."""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import re
+import urllib.parse
+from typing import Any
+
+_JIKAN_BASE = "https://api.jikan.moe/v4"
+_ANILIST_URL = "https://graphql.anilist.co"
+
+
+def _clean_text(s: str | None, limit: int = 800) -> str:
+    if not s:
+        return ""
+    txt = re.sub(r"<[^>]+>", " ", html.unescape(s))
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt[:limit] + ("…" if len(txt) > limit else "")
+
+
+async def _curl_get_text(url: str, params: dict[str, Any] | None = None) -> str:
+    if params:
+        qs = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+        url = f"{url}?{qs}" if qs else url
+    proc = await asyncio.create_subprocess_exec(
+        "curl",
+        "-fsSL",
+        "--connect-timeout",
+        "8",
+        "-m",
+        "15",
+        "-A",
+        "openui-vi/0.1",
+        url,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(err.decode("utf-8", errors="replace").strip() or f"curl exited {proc.returncode}")
+    return out.decode("utf-8", errors="replace")
+
+
+async def _curl_post_json(url: str, body: dict[str, Any]) -> dict[str, Any]:
+    proc = await asyncio.create_subprocess_exec(
+        "curl",
+        "-fsSL",
+        "--connect-timeout",
+        "8",
+        "-m",
+        "15",
+        "-X",
+        "POST",
+        url,
+        "-H",
+        "Content-Type: application/json",
+        "-A",
+        "openui-vi/0.1",
+        "--data-raw",
+        json.dumps(body),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(err.decode("utf-8", errors="replace").strip() or f"curl exited {proc.returncode}")
+    return json.loads(out.decode("utf-8", errors="replace"))
+
+
+async def fetch_top_anime(filter_kind: str = "bypopularity", limit: int = 8, query: str | None = None) -> dict[str, Any]:
+    """Fetch real top/popular/airing anime with verified poster URLs from Jikan (MAL) with AniList fallback."""
+    limit = max(1, min(15, int(limit or 8)))
+    try:
+        if query and query.strip():
+            url = f"{_JIKAN_BASE}/anime"
+            params = {"q": query.strip(), "limit": limit, "order_by": "score", "sort": "desc", "sfw": "true"}
+        else:
+            url = f"{_JIKAN_BASE}/top/anime"
+            params = {"filter": filter_kind or "bypopularity", "limit": limit, "sfw": "true"}
+        payload = json.loads(await _curl_get_text(url, params))
+        items = []
+        for row in payload.get("data", [])[:limit]:
+            images = row.get("images", {})
+            jpg = images.get("jpg", {}) or images.get("webp", {})
+            poster = jpg.get("image_url") or jpg.get("large_image_url") or ""
+            genres = [g.get("name", "") for g in row.get("genres", []) if g.get("name")]
+            studios = [s.get("name", "") for s in row.get("studios", []) if s.get("name")]
+            items.append(
+                {
+                    "id": row.get("mal_id"),
+                    "title": row.get("title_english") or row.get("title") or "Unknown",
+                    "title_jp": row.get("title_japanese") or "",
+                    "score": row.get("score") or 0,
+                    "rank": row.get("rank"),
+                    "popularity": row.get("popularity"),
+                    "episodes": row.get("episodes"),
+                    "status": row.get("status") or "",
+                    "year": row.get("year") or (row.get("aired", {}).get("prop", {}).get("from", {}).get("year")),
+                    "season": row.get("season") or "",
+                    "genres": genres,
+                    "studios": studios,
+                    "poster_url": poster,
+                    "url": row.get("url") or "",
+                    "synopsis": _clean_text(row.get("synopsis"), 500),
+                }
+            )
+        return {"source": "jikan.moe", "count": len(items), "items": items}
+    except Exception as exc:
+        try:
+            gql = """
+            query ($perPage: Int, $search: String) {
+              Page(page: 1, perPage: $perPage) {
+                media(type: ANIME, sort: POPULARITY_DESC, search: $search, isAdult: false) {
+                  id
+                  title { english romaji native }
+                  averageScore
+                  episodes
+                  status
+                  seasonYear
+                  season
+                  genres
+                  description(asHtml: false)
+                  siteUrl
+                  coverImage { large medium }
+                }
+              }
+            }
+            """
+            res_json = await _curl_post_json(
+                _ANILIST_URL,
+                {"query": gql, "variables": {"perPage": limit, "search": query or None}},
+            )
+            media = res_json.get("data", {}).get("Page", {}).get("media", [])
+            items = []
+            for m in media:
+                t = m.get("title", {})
+                items.append(
+                    {
+                        "id": m.get("id"),
+                        "title": t.get("english") or t.get("romaji") or "Unknown",
+                        "title_jp": t.get("native") or "",
+                        "score": round((m.get("averageScore") or 0) / 10.0, 2),
+                        "episodes": m.get("episodes"),
+                        "status": m.get("status") or "",
+                        "year": m.get("seasonYear"),
+                        "season": m.get("season") or "",
+                        "genres": m.get("genres") or [],
+                        "poster_url": (m.get("coverImage") or {}).get("large") or "",
+                        "url": m.get("siteUrl") or "",
+                        "synopsis": _clean_text(m.get("description"), 500),
+                    }
+                )
+            return {"source": "anilist.co", "count": len(items), "items": items}
+        except Exception as exc2:
+            return {"error": f"Anime fetch failed: {exc}; fallback failed: {exc2}", "items": []}
+
+
+async def get_anime_details(anime_id: int | str) -> dict[str, Any]:
+    """Fetch full details for a single anime by MAL ID (or search by title if non-numeric)."""
+    if not str(anime_id).isdigit():
+        res = await fetch_top_anime(query=str(anime_id), limit=1)
+        items = res.get("items") or []
+        return items[0] if items else {"error": f"No anime found for {anime_id}"}
+
+    try:
+        row = json.loads(await _curl_get_text(f"{_JIKAN_BASE}/anime/{anime_id}/full")).get("data", {})
+        images = row.get("images", {})
+        jpg = images.get("jpg", {}) or images.get("webp", {})
+        return {
+            "id": row.get("mal_id"),
+            "title": row.get("title_english") or row.get("title") or "Unknown",
+            "title_jp": row.get("title_japanese") or "",
+            "score": row.get("score") or 0,
+            "scored_by": row.get("scored_by") or 0,
+            "rank": row.get("rank"),
+            "popularity": row.get("popularity"),
+            "members": row.get("members"),
+            "episodes": row.get("episodes"),
+            "duration": row.get("duration") or "",
+            "rating": row.get("rating") or "",
+            "status": row.get("status") or "",
+            "aired": (row.get("aired") or {}).get("string") or "",
+            "genres": [g.get("name", "") for g in row.get("genres", []) if g.get("name")],
+            "themes": [g.get("name", "") for g in row.get("themes", []) if g.get("name")],
+            "studios": [s.get("name", "") for s in row.get("studios", []) if s.get("name")],
+            "poster_url": jpg.get("large_image_url") or jpg.get("image_url") or "",
+            "trailer_url": (row.get("trailer") or {}).get("url") or "",
+            "url": row.get("url") or "",
+            "synopsis": _clean_text(row.get("synopsis"), 1400),
+            "background": _clean_text(row.get("background"), 500),
+        }
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+async def fetch_webpage(url: str, max_chars: int = 4000) -> dict[str, Any]:
+    """Fetch a public HTTP/HTTPS webpage and extract title, image URLs, and clean text."""
+    if not url.startswith(("http://", "https://")):
+        return {"error": "Only http:// and https:// URLs are supported"}
+    try:
+        body = await _curl_get_text(url)
+        m_title = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
+        title = _clean_text(m_title.group(1), 200) if m_title else url
+        imgs = re.findall(r'<img[^>]+src=["\'](https?://[^"\']+)["\']', body, re.IGNORECASE)[:8]
+        cleaned = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", body, flags=re.IGNORECASE | re.DOTALL)
+        text = _clean_text(cleaned, max_chars)
+        return {"url": url, "title": title, "images": imgs, "text": text}
+    except Exception as exc:
+        return {"url": url, "error": str(exc)}
