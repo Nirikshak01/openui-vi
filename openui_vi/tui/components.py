@@ -551,11 +551,14 @@ def _render_table(node: ElementNode, ctx: RenderContext, width: int) -> Rendered
             raw = data[ri] if ri < len(data) else ""
             if isinstance(raw, ElementNode):
                 cblk = render_node(raw, ctx, max_cell_w)
+            elif isinstance(raw, list):
+                list_lines = [f"{FG_ACCENT}• {RESET}{FG_TEXT}{format_unicode_math(str(it))}{RESET}" for it in raw]
+                cblk = RenderedBlock(lines=list_lines or [""])
             else:
                 s = "" if raw is None else format_unicode_math(str(raw))
                 cblk = RenderedBlock(lines=[f"{FG_TEXT}{s}{RESET}"])
-            line0 = cblk.lines[0] if cblk.lines else ""
-            cw = max(cw, visible_len(line0))
+            max_line_w = max((visible_len(l) for l in cblk.lines), default=0)
+            cw = max(cw, max_line_w)
             col_cells.append(cblk)
         cell_lines.append(col_cells)
         col_widths.append(cw)
@@ -565,6 +568,13 @@ def _render_table(node: ElementNode, ctx: RenderContext, width: int) -> Rendered
     if total_c > max_content:
         scale = max_content / total_c
         col_widths = [max(4, int(w * scale)) for w in col_widths]
+        # Re-render ElementNode cells that exceed their scaled column width so nested tables/lists fit cleanly
+        for ci, (_, data) in enumerate(col_defs):
+            if col_widths[ci] < max_cell_w:
+                for ri in range(row_count):
+                    raw = data[ri] if ri < len(data) else ""
+                    if isinstance(raw, ElementNode):
+                        cell_lines[ci][ri] = render_node(raw, ctx, col_widths[ci])
 
     def b_line(l: str, m: str, r: str) -> str:
         return f"{FG_BORDER}{l}" + m.join("─" * (w + 2) for w in col_widths) + f"{r}{RESET}"
@@ -577,24 +587,35 @@ def _render_table(node: ElementNode, ctx: RenderContext, width: int) -> Rendered
     lines.append(f"{FG_BORDER}│{RESET}" + f"{FG_BORDER}│{RESET}".join(hdr_cells) + f"{FG_BORDER}│{RESET}")
     lines.append(b_line("├", "┼", "┤"))
 
+    has_multiline = any(
+        len(cell_lines[ci][ri].lines) > 1
+        for ci in range(ncols)
+        for ri in range(row_count)
+    )
     focs: list[Focusable] = []
+    imgs: list[ImageSlot] = []
     for ri in range(row_count):
         ry = len(lines)
-        row_cells = []
-        byte_col = 1
-        for ci in range(ncols):
-            cblk = cell_lines[ci][ri]
-            raw_line = cblk.lines[0] if cblk.lines else ""
-            clipped = pad_ansi(truncate_ansi(raw_line, col_widths[ci]), col_widths[ci])
-            row_cells.append(f" {clipped} ")
-            if cblk.focusables:
-                sf, _ = _shift_block(cblk, ry, byte_col + 1)
-                focs.extend(sf)
-            byte_col += col_widths[ci] + 3
-        lines.append(f"{FG_BORDER}│{RESET}" + f"{FG_BORDER}│{RESET}".join(row_cells) + f"{FG_BORDER}│{RESET}")
+        row_h = max((len(cell_lines[ci][ri].lines) for ci in range(ncols)), default=1)
+        for sub_y in range(row_h):
+            row_cells = []
+            byte_col = 1
+            for ci in range(ncols):
+                cblk = cell_lines[ci][ri]
+                raw_line = cblk.lines[sub_y] if sub_y < len(cblk.lines) else ""
+                clipped = pad_ansi(truncate_ansi(raw_line, col_widths[ci]), col_widths[ci])
+                row_cells.append(f" {clipped} ")
+                if sub_y == 0 and (cblk.focusables or cblk.images):
+                    sf, si = _shift_block(cblk, ry, byte_col + 1)
+                    focs.extend(sf)
+                    imgs.extend(si)
+                byte_col += col_widths[ci] + 3
+            lines.append(f"{FG_BORDER}│{RESET}" + f"{FG_BORDER}│{RESET}".join(row_cells) + f"{FG_BORDER}│{RESET}")
+        if has_multiline and ri < row_count - 1:
+            lines.append(b_line("├", "┼", "┤"))
 
     lines.append(b_line("└", "┴", "┘"))
-    return RenderedBlock(lines=lines, focusables=focs)
+    return RenderedBlock(lines=lines, focusables=focs, images=imgs)
 
 
 def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> RenderedBlock:
@@ -864,6 +885,57 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
             for dl in wrap_plain(desc, max(8, w - 3)):
                 lines.append(f"{col}┃ {RESET}{FG_TEXT}{dl}{RESET}")
         return RenderedBlock(lines=lines)
+
+    if t in ("Quote", "Blockquote"):
+        quote_txt = format_unicode_math(str(_arg(node, 0, "text", "")))
+        author = str(_arg(node, 1, "author", "") or "")
+        lines = [f"{FG_ACCENT}┃ {ITALIC}{FG_SUBTITLE}{ql}{RESET}" for ql in wrap_plain(quote_txt, max(8, w - 3))]
+        if author:
+            lines.append(f"{FG_ACCENT}┃ {RESET}{FG_MUTED}— {truncate_ansi(author, max(8, w - 5))}{RESET}")
+        return RenderedBlock(lines=lines)
+
+    if t == "Hero":
+        title = format_unicode_math(str(_arg(node, 0, "title", "")))
+        subtitle = format_unicode_math(str(_arg(node, 1, "subtitle", "") or ""))
+        iw = max(12, w - 4)
+        def _center_line(txt: str, style: str) -> str:
+            t_vis = truncate_ansi(txt, iw)
+            pad_l = max(0, (iw - visible_len(t_vis)) // 2)
+            return (" " * pad_l) + f"{style}{t_vis}{RESET}"
+        inner = ["", _center_line(title, f"{BOLD}{FG_HEADER}")]
+        if subtitle:
+            inner.append(_center_line(subtitle, FG_ACCENT))
+        inner.append("")
+        return _wrap_box(RenderedBlock(lines=inner), w, border_col=FG_ACCENT)
+
+    if t == "ImageCard":
+        src = str(_arg(node, 0, "src", ""))
+        title = format_unicode_math(str(_arg(node, 1, "title", "")))
+        subtitle = format_unicode_math(str(_arg(node, 2, "subtitle", "") or ""))
+        badge = _arg(node, 3, "badge")
+        action = _arg(node, 4, "action")
+        iw = max(10, w - 4)
+        img_h = 5 if w < 32 else 6
+        parts = [_render_image_area(src, title, iw, img_h, ctx)]
+        parts.append(RenderedBlock(lines=[f"{BOLD}{FG_HEADER}{truncate_ansi(title, iw)}{RESET}"]))
+        if subtitle:
+            parts.append(RenderedBlock(lines=[f"{FG_MUTED}{truncate_ansi(subtitle, iw)}{RESET}"]))
+        if isinstance(badge, ElementNode):
+            parts.append(render_node(badge, ctx, iw))
+        elif isinstance(badge, str) and badge:
+            parts.append(RenderedBlock(lines=[f"{BG_INFO} {truncate_ansi(badge, iw - 2)} {RESET}"]))
+        focused = False
+        if isinstance(action, ActionValue):
+            fid = ctx.next_id("imgcard")
+            focused = ctx.is_focused(fid)
+            hint = f"{BG_FOCUS if focused else FG_ACCENT}[ ▸ Open Details ]{RESET}"
+            parts.append(
+                RenderedBlock(
+                    lines=[hint],
+                    focusables=[Focusable(id=fid, kind="button", label=title or "Open", doc_row=0, doc_col=0, width=16, action=action)],
+                )
+            )
+        return _wrap_box(_compose_vertical(parts, gap_lines=0), w, focused=focused)
 
     if t == "Image":
         a0 = str(_arg(node, 0, "alt", ""))
@@ -1179,7 +1251,13 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
                         ilines.append((" " * len(marker)) + f"{FG_MUTED}{sl}{RESET}")
                 blks.append(RenderedBlock(lines=ilines, focusables=focs))
             else:
-                blks.append(RenderedBlock(lines=[f"{FG_ACCENT}• {RESET}{FG_TEXT}{truncate_ansi(str(it), w - 2)}{RESET}"]))
+                marker = f"{idx + 1}. " if variant == "number" else "• "
+                wrapped = wrap_plain(format_unicode_math(str(it)), max(6, w - len(marker)))
+                ilines = [
+                    (f"{FG_ACCENT}{marker}{RESET}" if wi == 0 else (" " * len(marker))) + f"{FG_TEXT}{wl}{RESET}"
+                    for wi, wl in enumerate(wrapped)
+                ]
+                blks.append(RenderedBlock(lines=ilines))
         return _compose_vertical(blks, gap_lines=0)
 
     if t == "FollowUpBlock":

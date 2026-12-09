@@ -57,6 +57,7 @@ from .ansi import (
 from .components import Focusable, ImageSlot, ModalSpec, RenderedBlock, RenderContext, render_document, render_node
 from .image import ImageManager, ImagePlacement
 from .terminal import TerminalScreen
+from .welcome import build_welcome_program, register_welcome_images
 
 _SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
@@ -236,24 +237,17 @@ class OpenUIViApp:
         self._start_ts = time.monotonic()
         self.need_redraw = True
 
-    def show_welcome(self) -> None:
-        """Load the interactive split-pane welcome view with Flow diagram and skill directory."""
+    def show_welcome(self, push_stack: bool = False) -> None:
+        """Load the interactive split-pane welcome view with centered hero and live component gallery."""
+        if push_stack and self.stream_parser.buffer.strip():
+            self._push_history()
         self._cancel_stream()
         self.title = "Interactive Chat & OpenUI Studio"
         self.error_message = None
         self.status_text = "Ready (Chat)"
+        register_welcome_images(self.image_manager)
         skills = self.skill_registry.list_skills()
-        rows_json = json.dumps(
-            [{"name": s.name, "desc": s.description, "triggers": ", ".join(s.triggers[:3])} for s in skills]
-        )
-        prog = f"""root = Card([hdr, flow, div1, todo, div2, tbl])
-hdr = CardHeader("viframe · Native Terminal OS", "Zero-browser split-pane Vim interface powered by OpenUI Lang 1.0")
-flow = Flow([["chat", "skill", "route"], ["skill", "fetch", "scrape/API"], ["fetch", "lang", "OpenUI"], ["lang", "ui", "render"]], [["chat", "Chat Prompt"], ["skill", "Skill Router"], ["fetch", "Live Fetch"], ["lang", "Parser"], ["ui", "Native TUI"]], "LR")
-div1 = Divider("Quick Examples (<Space> to toggle)")
-todo = TodoList([TodoItem("latest popular anime", true), TodoItem("bitcoin price and chart", false), TodoItem("trending github repos", false), TodoItem("live system metrics", false)])
-div2 = Divider("Auto-Discovered Skills ({len(skills)})")
-sk = {rows_json}
-tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Capability", sk.desc)])"""
+        prog = build_welcome_program(skills)
         self.stream_parser = StreamingParser()
         self.stream_parser.push(prog, is_final=True)
         self.state_store = {}
@@ -268,7 +262,7 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Capabilit
                         f"{len(skills)} live skills ready ({', '.join(s.name for s in skills)})",
                         "OpenUI Lang 1.0 + Kitty/Sixel/Half-block renderer online",
                     ],
-                    text="Type a prompt below and press <CR> — e.g. 'latest popular anime', 'bitcoin price', or ':demo ops'.",
+                    text="Type a prompt below and press <CR> — e.g. 'latest popular anime', 'bitcoin price', or ':components'.",
                 )
             )
         self.need_redraw = True
@@ -630,7 +624,7 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Capabilit
                 vis_inp = self.chat_input[-max_inp:] if len(self.chat_input) > max_inp else self.chat_input
                 prompt_box = f"{FG_ACCENT}❯ {RESET}{BOLD}{FG_TEXT}{vis_inp}█{RESET}"
             else:
-                prompt_box = f"{FG_MUTED}❯ Press i to type in chat...{RESET}"
+                prompt_box = f"{FG_MUTED}❯ type what you want (i to type){RESET}"
             chat_view.extend([prompt_rule, prompt_box])
 
         # Top global bar
@@ -645,11 +639,11 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Capabilit
         chat_hdr_col = f"{BOLD}{FG_ACCENT}" if self.active_pane == "CHAT" else FG_MUTED
         ui_hdr_col = f"{BOLD}{FG_ACCENT}" if self.active_pane == "UI" else FG_MUTED
         if split_mode:
-            lh = pad_ansi(f" {chat_hdr_col}CHAT & TRACE{RESET}", left_w).replace(RESET, RESET + BG_DARK)
+            lh = pad_ansi(f" {chat_hdr_col}VIframe - openui studio{RESET} {FG_MUTED}· CHAT & TRACE{RESET}", left_w).replace(RESET, RESET + BG_DARK)
             rh = pad_ansi(f"  {ui_hdr_col}OPENUI RENDER{RESET} {FG_MUTED}({len(self.focusables)} widgets){RESET}", right_w).replace(RESET, RESET + BG_DARK)
             pane_bar = f"{BG_DARK}{lh}{FG_BORDER}│{BG_DARK}{rh}{RESET}"
         else:
-            lbl = "CHAT & TRACE" if self.active_pane == "CHAT" else "OPENUI RENDER"
+            lbl = "VIframe - openui studio · CHAT & TRACE" if self.active_pane == "CHAT" else "OPENUI RENDER"
             pane_bar = f"{BG_DARK}{pad_ansi(f' {BOLD}{FG_ACCENT}{lbl}{RESET}', cols).replace(RESET, RESET + BG_DARK)}{RESET}"
 
         # Assemble body rows
@@ -833,6 +827,20 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
             self.demo_mode = arg if arg in ("ops", "anime", "math") else "ops"
             register_demo_images(self.image_manager)
             self._launch_demo_for_prompt(self.demo_mode, push_stack=True)
+        elif head == "components":
+            if "available components" not in (self.stream_parser.buffer or ""):
+                self.show_welcome(push_stack=True)
+            cols, _ = self.screen.get_size()
+            right_w = (cols - max(30, min(46, int(cols * 0.35))) - 1) if cols >= 84 else cols
+            blk, _ = self._evaluate_and_render_doc(max(24, right_w - 4))
+            target_y = 0
+            for idx, line in enumerate(blk.lines):
+                if "available components" in strip_ansi(line):
+                    target_y = idx
+                    break
+            self.scroll_y = target_y
+            self.active_pane = "UI"
+            self.toast_message = "Jumped to available components"
         else:
             self.toast_message = f"Unknown command: :{cmd}"
 
@@ -1160,7 +1168,23 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
             self.need_redraw = True
             return
 
-        if key in ("j", "DOWN", "l", "RIGHT", "w"):
+        if key in ("j", "DOWN"):
+            if self.active_pane == "CHAT":
+                self.chat_scroll_y += 1
+            else:
+                self.scroll_y += 1
+            self.need_redraw = True
+            return
+
+        if key in ("k", "UP"):
+            if self.active_pane == "CHAT":
+                self.chat_scroll_y = max(0, self.chat_scroll_y - 1)
+            else:
+                self.scroll_y = max(0, self.scroll_y - 1)
+            self.need_redraw = True
+            return
+
+        if key in ("l", "RIGHT", "w", "J"):
             if self.active_pane == "CHAT":
                 self.chat_scroll_y += 1
             elif key in ("l", "RIGHT") and self.focusables and self.focusables[self.focus_idx].kind == "slider":
@@ -1176,7 +1200,7 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
             self.need_redraw = True
             return
 
-        if key in ("SHIFT_TAB", "k", "UP", "h", "LEFT", "b"):
+        if key in ("SHIFT_TAB", "h", "LEFT", "b", "K"):
             if self.active_pane == "CHAT":
                 self.chat_scroll_y = max(0, self.chat_scroll_y - 1)
             elif key in ("h", "LEFT") and self.focusables and self.focusables[self.focus_idx].kind == "slider":
