@@ -1,22 +1,16 @@
 <div align="center">
 
 <a href="https://www.openui.com" target="_blank" rel="noopener noreferrer">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/viframe-logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./assets/viframe-logo-light.svg" />
-    <img src="./assets/viframe-logo-light.svg" alt="viframe" width="250" />
-  </picture>
+  <img src="./assets/viframe-banner.svg" alt="viframe" width="100%" />
 </a>
 
-# viframe (`openui-vi`)
-
-**Split-Pane Vim-Native Terminal OS & Native Renderer for OpenUI Lang 1.0**
+### **Split-Pane Vim Terminal OS & Native Renderer for OpenUI Lang 1.0**
 
 Built for **Burn The Chat (OpenUI Buildathon)** — **Renderer Track (Firestarter)**
 
 [![OpenUI Lang 1.0](https://img.shields.io/badge/OpenUI%20Lang-1.0%20Conformant-60a5fa?style=flat-square)](https://www.openui.com)
 [![Spec Fixtures](https://img.shields.io/badge/Spec%20Fixtures-59%2F59%20Passing-4ade80?style=flat-square)](#verification)
-[![Test Suite](https://img.shields.io/badge/Tests-20%2F20%20Passing-4ade80?style=flat-square)](#verification)
+[![Test Suite](https://img.shields.io/badge/Tests-21%2F21%20Passing-4ade80?style=flat-square)](#verification)
 [![License: MIT](https://img.shields.io/badge/License-MIT-e4e4ea?style=flat-square)](./LICENSE)
 
 <br />
@@ -45,6 +39,7 @@ Chat interfaces lock AI answers inside walls of scrolling text. **`viframe`** sp
 
 - **59/59 OpenUI Lang 1.0 Spec Conformance**: Passes all official `spec/fixtures/1.0/` cases (`grammar`, `entry`, `streaming`, `evaluation`, `state`, `actions`, `editing`, `errors`).
 - **Auto-Discovered Plugin `skills/` System** (`openui_vi/skills/`):
+  - `system`: Live host `/proc` CPU, memory, load average, and top process `Table` + `HorizontalBarChart` + `Flow` pipeline.
   - `anime`: Live AniList GraphQL / Jikan (MAL) popular & airing anime with poster grids, scores, genres, and synopsis.
   - `movies`: Trending & searched movies/TV shows via TVMaze API with posters and ratings.
   - `crypto`: CoinGecko live prices, 24h changes, 7d sparklines, and BTC OHLC `CandlestickChart`.
@@ -67,6 +62,9 @@ cd openui-vi
 pip install -r requirements.txt
 chmod +x bin/viframe bin/openui-vi
 
+# Launch interactive split-pane Chat + OpenUI Render (starts in INSERT mode)
+./bin/viframe
+
 # Offline streaming demos (no API key needed)
 ./bin/viframe --demo          # Service & System Control Center
 ./bin/viframe --demo anime    # Anime Poster Grid + Drill-Down
@@ -74,6 +72,7 @@ chmod +x bin/viframe bin/openui-vi
 
 # Live Skills & OpenUI Gateway
 ./bin/viframe "give me latest popular anime"
+./bin/viframe "show live system metrics and top processes"
 ./bin/viframe "bitcoin price and candlestick chart"
 ./bin/viframe "show trending github repos"
 ./bin/viframe "https://example.com"

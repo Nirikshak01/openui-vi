@@ -236,6 +236,43 @@ class OpenUIViApp:
         self._start_ts = time.monotonic()
         self.need_redraw = True
 
+    def show_welcome(self) -> None:
+        """Load the interactive split-pane welcome view with Flow diagram and skill directory."""
+        self._cancel_stream()
+        self.title = "Interactive Chat & OpenUI Studio"
+        self.error_message = None
+        self.status_text = "Ready (Chat)"
+        skills = self.skill_registry.list_skills()
+        rows_json = json.dumps(
+            [{"name": s.name, "desc": s.description, "triggers": ", ".join(s.triggers[:3])} for s in skills]
+        )
+        prog = f"""root = Card([hdr, flow, div1, todo, div2, tbl])
+hdr = CardHeader("viframe · Native Terminal OS", "Zero-browser split-pane Vim interface powered by OpenUI Lang 1.0")
+flow = Flow([["chat", "skill", "route"], ["skill", "fetch", "scrape/API"], ["fetch", "lang", "OpenUI"], ["lang", "ui", "render"]], [["chat", "Chat Prompt"], ["skill", "Skill Router"], ["fetch", "Live Fetch"], ["lang", "Parser"], ["ui", "Native TUI"]], "LR")
+div1 = Divider("Quick Examples (<Space> to toggle)")
+todo = TodoList([TodoItem("latest popular anime", true), TodoItem("bitcoin price and chart", false), TodoItem("trending github repos", false), TodoItem("live system metrics", false)])
+div2 = Divider("Auto-Discovered Skills ({len(skills)})")
+sk = {rows_json}
+tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Capability", sk.desc)])"""
+        self.stream_parser = StreamingParser()
+        self.stream_parser.push(prog, is_final=True)
+        self.state_store = {}
+        self.scroll_y = 0
+        self.focus_idx = 0
+        if not self.chat_log:
+            self.chat_log.append(
+                ChatEntry(
+                    role="assistant",
+                    skill_name="ready",
+                    traces=[
+                        f"{len(skills)} live skills ready ({', '.join(s.name for s in skills)})",
+                        "OpenUI Lang 1.0 + Kitty/Sixel/Half-block renderer online",
+                    ],
+                    text="Type a prompt below and press <CR> — e.g. 'latest popular anime', 'bitcoin price', or ':demo ops'.",
+                )
+            )
+        self.need_redraw = True
+
     def launch_prompt(self, user_prompt: str, edit_mode: bool = False, push_stack: bool = False) -> None:
         """Route user prompt through demo mode, auto-discovered Skills, or OpenUI Gateway."""
         if not edit_mode and user_prompt not in ("ops_diag", "ops_form") and not user_prompt.startswith(("ops_deployed", "anime_detail")):
@@ -576,15 +613,25 @@ class OpenUIViApp:
         while len(right_view) < body_h:
             right_view.append("")
 
-        # Build Left Pane (Chat + Collapsible Trace)
+        # Build Left Pane (Chat + Collapsible Trace + Inline Prompt Box)
+        chat_body_h = max(1, body_h - 2) if body_h >= 3 else body_h
         chat_lines = self._build_chat_lines(left_inner_w)
-        max_chat_scroll = max(0, len(chat_lines) - body_h)
+        max_chat_scroll = max(0, len(chat_lines) - chat_body_h)
         if self.is_streaming:
             self.chat_scroll_y = max_chat_scroll
         self.chat_scroll_y = max(0, min(max_chat_scroll, self.chat_scroll_y))
-        chat_view = chat_lines[self.chat_scroll_y : self.chat_scroll_y + body_h]
-        while len(chat_view) < body_h:
+        chat_view = chat_lines[self.chat_scroll_y : self.chat_scroll_y + chat_body_h]
+        while len(chat_view) < chat_body_h:
             chat_view.append("")
+        if body_h >= 3:
+            prompt_rule = f"{FG_BORDER}{'─' * left_inner_w}{RESET}"
+            if self.vim_mode == "INSERT":
+                max_inp = max(6, left_inner_w - 4)
+                vis_inp = self.chat_input[-max_inp:] if len(self.chat_input) > max_inp else self.chat_input
+                prompt_box = f"{FG_ACCENT}❯ {RESET}{BOLD}{FG_TEXT}{vis_inp}█{RESET}"
+            else:
+                prompt_box = f"{FG_MUTED}❯ Press i to type in chat...{RESET}"
+            chat_view.extend([prompt_rule, prompt_box])
 
         # Top global bar
         spin = _SPINNER[self.spinner_idx % len(_SPINNER)] if self.is_streaming else "✓"
@@ -592,18 +639,18 @@ class OpenUIViApp:
         top_left = f" {BOLD}{FG_HEADER}{SPLASH_LOGO[0]}{RESET} {FG_BORDER}│{RESET} {FG_TEXT}{truncate_ansi(self.title, max(16, cols - 48))}{RESET}{hist_tag}"
         top_right = f"{FG_YELLOW if self.is_streaming else FG_GREEN}{spin} {self.status_text}{RESET}  {FG_MUTED}[img:{self.image_manager.protocol}] {self.last_latency_ms}ms{RESET} "
         tgap = max(1, cols - visible_len(top_left) - visible_len(top_right))
-        top_bar = f"{BG_SURFACE}{top_left}{' ' * tgap}{top_right}{RESET}"
+        top_bar = f"{BG_SURFACE}{(top_left + (' ' * tgap) + top_right).replace(RESET, RESET + BG_SURFACE)}{RESET}"
 
         # Pane subheaders
         chat_hdr_col = f"{BOLD}{FG_ACCENT}" if self.active_pane == "CHAT" else FG_MUTED
         ui_hdr_col = f"{BOLD}{FG_ACCENT}" if self.active_pane == "UI" else FG_MUTED
         if split_mode:
-            lh = pad_ansi(f" {chat_hdr_col}CHAT & TRACE{RESET}", left_w)
-            rh = pad_ansi(f"  {ui_hdr_col}OPENUI RENDER{RESET} {FG_MUTED}({len(self.focusables)} widgets){RESET}", right_w)
-            pane_bar = f"{BG_DARK}{lh}{FG_BORDER}│{RESET}{BG_DARK}{rh}{RESET}"
+            lh = pad_ansi(f" {chat_hdr_col}CHAT & TRACE{RESET}", left_w).replace(RESET, RESET + BG_DARK)
+            rh = pad_ansi(f"  {ui_hdr_col}OPENUI RENDER{RESET} {FG_MUTED}({len(self.focusables)} widgets){RESET}", right_w).replace(RESET, RESET + BG_DARK)
+            pane_bar = f"{BG_DARK}{lh}{FG_BORDER}│{BG_DARK}{rh}{RESET}"
         else:
             lbl = "CHAT & TRACE" if self.active_pane == "CHAT" else "OPENUI RENDER"
-            pane_bar = pad_ansi(f"{BG_DARK} {BOLD}{FG_ACCENT}{lbl}{RESET}", cols)
+            pane_bar = f"{BG_DARK}{pad_ansi(f' {BOLD}{FG_ACCENT}{lbl}{RESET}', cols).replace(RESET, RESET + BG_DARK)}{RESET}"
 
         # Assemble body rows
         frame_lines: list[str] = [top_bar, pane_bar]
@@ -714,16 +761,16 @@ class OpenUIViApp:
         # Bottom Vim status & input bar
         if self.bottom_mode == "input":
             bar = f" {BOLD}{FG_YELLOW}{self.bottom_label}: {RESET}{FG_TEXT}{self.bottom_buffer}█"
-            status_line = pad_ansi(truncate_ansi(bar, cols), cols)
+            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols).replace(RESET, RESET + BG_SURFACE)}{RESET}"
         elif self.vim_mode == "INSERT":
-            bar = f" {BG_PRIMARY}{BOLD} INSERT {RESET} {FG_ACCENT}> {RESET}{FG_TEXT}{self.chat_input}█  {FG_MUTED}(<CR> send · <Esc> normal){RESET}"
-            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols)}{RESET}"
+            bar = f" {BG_PRIMARY}{BOLD} INSERT {RESET} {FG_ACCENT}❯ {RESET}{FG_TEXT}{self.chat_input}█  {FG_MUTED}(<CR> send · <Esc> normal · <Tab> UI pane){RESET}"
+            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols).replace(RESET, RESET + BG_SURFACE)}{RESET}"
         elif self.vim_mode == "COMMAND":
             bar = f" {BG_PRIMARY}{BOLD} COMMAND {RESET} {FG_YELLOW}:{self.command_buffer}█{RESET}"
-            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols)}{RESET}"
+            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols).replace(RESET, RESET + BG_SURFACE)}{RESET}"
         elif self.vim_mode == "SEARCH":
             bar = f" {BG_PRIMARY}{BOLD} SEARCH {RESET} {FG_CYAN}/{self.search_query}█{RESET}"
-            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols)}{RESET}"
+            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols).replace(RESET, RESET + BG_SURFACE)}{RESET}"
         else:
             mode_pill = f" {BG_PRIMARY}{BOLD} {self.vim_mode} {RESET}"
             pane_pill = f" {FG_ACCENT}[{self.active_pane}]{RESET}"
@@ -732,7 +779,7 @@ class OpenUIViApp:
             pct = f" {FG_CYAN}{int(round((self.scroll_y / max(1, max_scroll)) * 100)) if max_scroll else 100}%{RESET} "
             left_b = truncate_ansi(mode_pill + pane_pill + toast + hints, max(12, cols - visible_len(pct) - 1))
             gap_b = max(1, cols - visible_len(left_b) - visible_len(pct))
-            status_line = f"{BG_SURFACE}{left_b}{' ' * gap_b}{pct}{RESET}"
+            status_line = f"{BG_SURFACE}{(left_b + (' ' * gap_b) + pct).replace(RESET, RESET + BG_SURFACE)}{RESET}"
 
         frame_lines.append(status_line)
         self.screen.render_frame(frame_lines, placements=placements, force_full=(overlay_rect is not None))
@@ -937,6 +984,9 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
         if self.vim_mode == "INSERT":
             if key == "ESC":
                 self.vim_mode = "NORMAL"
+            elif key == "TAB":
+                self.vim_mode = "NORMAL"
+                self.active_pane = "UI"
             elif key == "CR":
                 txt = self.chat_input.strip()
                 self.chat_input = ""
@@ -1154,7 +1204,12 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
         self.running = True
         self.screen.enter(on_resize=lambda _c, _r: self._mark_dirty())
         try:
-            self.launch_prompt(initial_prompt, edit_mode=False, push_stack=False)
+            if initial_prompt.strip():
+                self.launch_prompt(initial_prompt, edit_mode=False, push_stack=False)
+            else:
+                self.show_welcome()
+                self.active_pane = "CHAT"
+                self.vim_mode = "INSERT"
             tick = 0
             while self.running:
                 if self.is_streaming and tick % 3 == 0:

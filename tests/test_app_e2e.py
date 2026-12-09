@@ -80,6 +80,32 @@ class AppEndToEndTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_interactive_welcome_chat_box_and_opaque_bg(self) -> None:
+        captured: list[list[str]] = []
+        app = OpenUIViApp(config=AppConfig(image_protocol="none"))
+        app.screen.get_size = lambda: (120, 36)
+        app.screen.render_frame = lambda lines, placements=None, force_full=False: captured.append(lines)
+
+        app.show_welcome()
+        app.active_pane = "CHAT"
+        app.vim_mode = "INSERT"
+        app.chat_input = "hello viframe"
+        app._render_ui()
+
+        raw_frame = captured[-1]
+        frame_txt = "\n".join(strip_ansi(l) for l in raw_frame)
+        self.assertIn("viframe · Native Terminal OS", frame_txt)
+        self.assertIn("Auto-Discovered Skills (6)", frame_txt)
+        self.assertIn("hello viframe", frame_txt)
+        self.assertIn("INSERT", frame_txt)
+        # Verify opaque #0d1017 background wraps body rows (preventing terminal transparency bleed)
+        self.assertTrue(any("\x1b[48;2;13;16;23m" in l for l in raw_frame[2:-1]))
+
+        # Pressing TAB in INSERT mode switches cleanly to UI pane in NORMAL mode
+        app._handle_key("TAB")
+        self.assertEqual(app.vim_mode, "NORMAL")
+        self.assertEqual(app.active_pane, "UI")
+
 
 if __name__ == "__main__":
     unittest.main()

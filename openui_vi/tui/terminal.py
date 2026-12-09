@@ -11,6 +11,7 @@ import termios
 import tty
 from typing import Callable
 
+from .ansi import BG_OUTER
 from .image import ImageManager, ImagePlacement
 
 
@@ -38,7 +39,7 @@ class TerminalScreen:
             self._old_termios = termios.tcgetattr(self._fd)
             tty.setcbreak(self._fd)
         self._active = True
-        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")
+        sys.stdout.write(f"\x1b[?1049h\x1b[?25l{BG_OUTER}\x1b[2J\x1b[H")
         sys.stdout.flush()
 
         def _handle_winch(_sig, _frame) -> None:
@@ -96,7 +97,7 @@ class TerminalScreen:
         for r_idx in range(rows):
             line = padded[r_idx]
             if force_full or r_idx >= len(self._prev_lines) or self._prev_lines[r_idx] != line:
-                out.append(f"\x1b[{r_idx + 1};1H\x1b[2K{line}\x1b[0m")
+                out.append(f"\x1b[{r_idx + 1};1H{BG_OUTER}\x1b[2K{line}\x1b[0m")
 
         self._prev_lines = padded
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import re
 from typing import Any, Callable
 
 
@@ -17,13 +18,17 @@ class Skill(ABC):
     triggers: tuple[str, ...] = ()
 
     def match_score(self, prompt: str) -> int:
-        """Return match score (>0) for natural-language routing."""
+        """Return match score (>0) for natural-language routing using word boundaries."""
         low = prompt.lower()
         score = 0
         for trig in self.triggers:
             t = trig.lower()
-            if t in low:
-                score += 10 + len(t)
+            if t.startswith(("http", ":", "/")) or t.endswith(" "):
+                if t in low:
+                    score += 12 + len(t)
+            else:
+                if re.search(r"\b" + re.escape(t) + r"\b", low):
+                    score += 10 + len(t)
         return score
 
     @abstractmethod

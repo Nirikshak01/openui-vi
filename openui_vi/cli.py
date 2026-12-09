@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     prompt_text = " ".join(args.prompt).strip()
 
     if not prompt_text and not args.demo:
-        prompt_text = "show live system metrics and top processes control center"
+        prompt_text = ""
 
     cfg = AppConfig(model=args.model, image_protocol=args.image_protocol)
     app = OpenUIViApp(config=cfg, demo_mode=args.demo)

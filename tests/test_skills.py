@@ -10,10 +10,10 @@ from openui_vi.skills.ttl_cache import TTLCache
 
 
 class SkillsSystemTests(unittest.TestCase):
-    def test_auto_discovery_finds_all_five_skills(self) -> None:
+    def test_auto_discovery_finds_all_six_skills(self) -> None:
         reg = get_registry()
         names = {s.name for s in reg.list_skills()}
-        self.assertEqual(names, {"anime", "crypto", "github", "movies", "web"})
+        self.assertEqual(names, {"anime", "crypto", "github", "movies", "system", "web"})
 
     def test_natural_language_routing(self) -> None:
         reg = get_registry()
@@ -21,6 +21,7 @@ class SkillsSystemTests(unittest.TestCase):
         self.assertEqual(reg.match("show trending github repos").name, "github")
         self.assertEqual(reg.match("bitcoin price and candlestick chart").name, "crypto")
         self.assertEqual(reg.match("popular tv shows and movies").name, "movies")
+        self.assertEqual(reg.match("show live system metrics and top processes control center").name, "system")
         self.assertEqual(reg.match("https://example.com").name, "web")
 
     def test_ttl_cache_store_and_expire(self) -> None:
@@ -70,6 +71,24 @@ class SkillsSystemTests(unittest.TestCase):
             {"url": "https://example.com", "title": "Example Domain", "text": "Hello world", "images": []}
         )
         self.assertIsNotNone(evaluate_program(parse_program(web_prog)).root)
+
+        sys_prog = reg.get("system").render(
+            {
+                "source": "local:/proc",
+                "metrics": {
+                    "host": "arch",
+                    "kernel": "6.12",
+                    "load_str": "0.42",
+                    "mem_pct": 48.0,
+                    "mem_used": 4096,
+                    "mem_total": 8192,
+                    "cpu_pct": 14.2,
+                    "uptime": "2h",
+                    "processes": [{"pid": "1", "user": "root", "cmd": "systemd", "cpu": "0.1%", "mem": "0.2%", "cpu_val": 0.1}],
+                },
+            }
+        )
+        self.assertIsNotNone(evaluate_program(parse_program(sys_prog)).root)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from .ttl_cache import GLOBAL_CACHE, http_get_json
 class MoviesSkill(Skill):
     name = "movies"
     description = "Trending and searched movies/TV shows with posters, ratings, and summaries"
-    triggers = ("movie", "movies", "tv", "show", "shows", "series", "film", "cinema", "tmdb", "imdb")
+    triggers = ("movie", "movies", "tv show", "tv shows", "tv series", "film", "cinema", "tmdb", "imdb")
 
     async def fetch(self, query: str, trace: SkillTrace | None = None) -> dict[str, Any]:
         clean_q = re.sub(
