@@ -7,6 +7,7 @@ from typing import Any
 
 from ..tools.system import get_system_metrics
 from .base import Skill, SkillTrace
+from .ttl_cache import GLOBAL_CACHE
 
 
 class SystemSkill(Skill):
@@ -26,15 +27,26 @@ class SystemSkill(Skill):
     )
 
     async def fetch(self, query: str, trace: SkillTrace | None = None) -> dict[str, Any]:
+        cached = GLOBAL_CACHE.get("system:metrics")
+        if cached is not None:
+            if trace:
+                trace("Cache hit -> loaded /proc telemetry")
+            return cached
         if trace:
-            trace("Reading /proc telemetry & process table...")
-        data = get_system_metrics(top_n=8)
-        if trace:
-            trace(f"Collected {len(data.get('processes', []))} processes from {data.get('hostname', 'host')}")
-        data["source"] = "/proc"
-        return data
+            trace("scraping /proc")
+        try:
+            data = get_system_metrics(top_n=8)
+            if trace:
+                trace(f"Collected {len(data.get('processes', []))} processes from {data.get('hostname', 'host')}")
+            data["source"] = "/proc"
+            GLOBAL_CACHE.set("system:metrics", data, ttl=5.0)
+            return data
+        except Exception as exc:
+            return {"source": "/proc", "error": str(exc)}
 
     def render(self, data: dict[str, Any]) -> str:
+        if data.get("error"):
+            return f'root = Card([Callout("error", "System Telemetry Failed", {json.dumps(str(data["error"]))})])'
         mem = data.get("memory", {})
         disk = data.get("disk", {})
         procs = data.get("processes", [])

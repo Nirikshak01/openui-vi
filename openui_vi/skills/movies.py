@@ -73,19 +73,24 @@ class MoviesSkill(Skill):
         except Exception as exc:
             return {"source": "api.tvmaze.com", "items": [], "error": str(exc)}
 
+    def summarize(self, data: dict[str, Any]) -> str:
+        if not data.get("items"):
+            return "Could not fetch movies/TV shows."
+        return f"Here are the top movies & TV shows from {data.get('source', 'TVMaze')}."
+
     def render(self, data: dict[str, Any]) -> str:
         items = data.get("items") or []
         if not items:
             err = data.get("error") or "No movies/shows found."
             return f'root = Card([Callout("error", "Movies/TV Fetch Failed", {json.dumps(str(err))})])'
 
-        return f"""root = Card([hdr, tabs])
+        return f"""root = Card([hdr, kpis, tbl_div, tbl, cards_div, cards_grid, chart_div, chart])
 hdr = CardHeader("Movies & TV Explorer ({data.get('source', 'live')})", "Live ratings, genres & posters")
 shows = {json.dumps(items)}
-tabs = Tabs([t_grid, t_tbl, t_chart])
-t_grid = TabItem("grid", "Posters", [kpis, cards])
 kpis = Grid([Metric("Titles", "" + @Count(shows), "Live", "up"), Metric("Avg Rating", "" + @Round(@Avg(shows.score), 2), "/ 10", "up"), Metric("Top Rating", "" + @Max(shows.score), "Peak", "up")], 3)
-cards = VisualCardBlock(@Each(shows, "m", VisualCardItem(m.id, Image(m.title, m.poster), BoldText(m.title + " (" + m.score + ")"), Tag(m.genres, null, "sm", "info"))), "grid", true)
-t_tbl = TabItem("tbl", "Table", [tbl])
+tbl_div = Divider("Ratings Table")
 tbl = Table([Col("Title", shows.title), Col("Rating", shows.score), Col("Genres", shows.genres), Col("Status", shows.status)])
-t_chart = TabItem("chart", "Ratings Chart", [HorizontalBarChart(shows.title, [Series("Rating", shows.score)])])"""
+cards_div = Divider("Poster Cards")
+cards_grid = Grid(@Each(shows, "m", ImageCard(m.poster, m.title, "movies details · ★" + m.score, Tag(m.genres, null, "sm", "info"), @DrillDown(m.title, "movies", m.id))), 2)
+chart_div = Divider("Rating Breakdown")
+chart = HorizontalBarChart(shows.title, [Series("Rating", shows.score)])"""
