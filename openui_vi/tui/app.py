@@ -56,6 +56,7 @@ from .ansi import (
 )
 from .components import Focusable, ImageSlot, ModalSpec, RenderedBlock, RenderContext, render_document, render_node
 from .image import ImageManager, ImagePlacement
+from .refinement import build_local_refinement_patch, is_refinement_prompt
 from .terminal import TerminalScreen
 from .welcome import build_welcome_program, register_welcome_images
 
@@ -368,8 +369,27 @@ class OpenUIViApp:
             self._stream_task = asyncio.create_task(_run_skill())
             return
 
-        # 2. Edit-mode incremental patching via Gateway
+        # 2. Edit-mode incremental patching via local editMode or Gateway
         if edit_mode and self.stream_parser.buffer.strip():
+            if push_stack:
+                self._push_history()
+            local_patch = build_local_refinement_patch(self.stream_parser.buffer, user_prompt)
+            if local_patch is not None:
+                self._cancel_stream()
+                merged = merge_statements(self.stream_parser.buffer, local_patch)
+                self.stream_parser = StreamingParser()
+                self.stream_parser.push(merged, is_final=True)
+                self.scroll_y = 0
+                self.focus_idx = 0
+                self.is_streaming = False
+                self.status_text = "Patched"
+                if self.chat_log and self.chat_log[-1].role == "assistant":
+                    self.chat_log[-1].stage = ""
+                    self.chat_log[-1].traces.append("Applied editMode merge_statements patch")
+                    self.chat_log[-1].text = f"Refined active view ({user_prompt})."
+                self.need_redraw = True
+                return
+
             self._pending_patch_base = self.stream_parser.buffer
             self._cancel_stream()
             self.is_streaming = True
@@ -1072,7 +1092,9 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
                 self.chat_input = ""
                 self.vim_mode = "NORMAL"
                 if txt:
-                    self.launch_prompt(txt, edit_mode=False, push_stack=False)
+                    matched = None if self.demo_mode else self.skill_registry.match(txt)
+                    edit_mode = is_refinement_prompt(txt, self.stream_parser.buffer, matched)
+                    self.launch_prompt(txt, edit_mode=edit_mode, push_stack=edit_mode)
             elif key == "BS":
                 self.chat_input = self.chat_input[:-1]
             elif len(key) == 1 and key.isprintable():
