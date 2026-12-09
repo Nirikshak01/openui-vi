@@ -798,14 +798,15 @@ class OpenUIViApp:
             help_lines = [
                 f"{BOLD}{FG_HEADER}Navigation & Modes{RESET}",
                 "  <Tab>      Switch pane (CHAT <-> UI)      i / a     Enter INSERT chat mode",
-                "  j/k/h/l    Move focus / scroll            :         COMMAND (:skills :theme :open :export)",
-                "  gg / G     Jump top / bottom              /         SEARCH in pane (n / N next/prev)",
-                "  Ctrl-d/u   Half-page scroll               e         Expand OpenUI Lang + JSON inspector",
+                "  j / k      Scroll active pane             w / b     Move widget focus",
+                "  gg / G     Jump top / bottom              :         COMMAND (:components :skills :open)",
+                "  Ctrl-d/u   Half-page scroll               /         SEARCH in pane (n / N next/prev)",
                 "  <CR>       Activate / drill down          <Space>   Toggle TodoList / Checkbox",
-                "  t          Toggle trace steps in chat     Bksp / u  Back in navigation stack",
-                "  r          Toggle raw OpenUI Lang         ? / q     Close overlay / Quit",
+                "  t          Toggle trace steps in chat     e         Expand OpenUI Lang + JSON inspector",
+                "  r          Toggle raw OpenUI Lang         Bksp / u  Pop history / undo refinement",
+                "  ? / q      Close overlay / Quit",
             ]
-            _draw_overlay("viframe · Which-Key Help", help_lines, 82)
+            _draw_overlay("viframe · Which-Key Help", help_lines, 84)
         elif self.show_inspector:
             insp = [f"{BOLD}{FG_HEADER}OpenUI Lang Source:{RESET}"]
             for sl in (self.stream_parser.buffer or "(empty)").splitlines()[:12]:

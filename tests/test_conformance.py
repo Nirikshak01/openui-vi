@@ -152,6 +152,8 @@ def _check_case(case_id: str, expected: dict[str, Any], parsed, schema: LibraryS
 class OpenUIConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        if os.environ.get("CI") == "true" and not FIXTURES_DIR.is_dir():
+            raise unittest.SkipTest(f"External openui-ref fixtures not present in CI: {FIXTURES_DIR}")
         spec = json.loads((FIXTURES_DIR / "library.json").read_text(encoding="utf-8"))
         cls.schema = LibrarySchema(spec)
 
