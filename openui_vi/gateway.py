@@ -53,6 +53,7 @@ async def stream_gateway_with_tools(
     url = config.base_url.rstrip("/") + "/chat/completions"
 
     for _round in range(config.max_tool_rounds):
+        on_status("thinking")
         payload = {
             "model": config.model,
             "messages": messages,
@@ -132,6 +133,8 @@ async def stream_gateway_with_tools(
 
                 text_delta = delta.get("content")
                 if isinstance(text_delta, str) and text_delta:
+                    if not content_chunks:
+                        on_status("rendering")
                     content_chunks.append(text_delta)
                     on_delta(text_delta)
 
@@ -193,7 +196,7 @@ async def stream_gateway_with_tools(
             for call in ordered_calls:
                 tname = call["function"]["name"]
                 raw_args = call["function"]["arguments"]
-                on_status(f"⚙ Executing tool: {tname}...")
+                on_status(f"scraping {tname}")
                 try:
                     parsed_args = json.loads(raw_args) if raw_args else {}
                 except json.JSONDecodeError:
@@ -206,7 +209,7 @@ async def stream_gateway_with_tools(
                         "content": json.dumps(result, ensure_ascii=False),
                     }
                 )
-            on_status("● Streaming OpenUI Lang...")
+            on_status("thinking")
             continue
 
         full_text = "".join(content_chunks)

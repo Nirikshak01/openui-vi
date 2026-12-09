@@ -23,7 +23,7 @@ from ..demo import (
     stream_text_chunks,
 )
 from ..gateway import stream_gateway_with_tools
-from ..lang import StreamingParser, evaluate_program, merge_statements, validate_field
+from ..lang import StreamingParser, evaluate_program, merge_statements, parse_program, validate_field
 from ..lang.evaluator import ActionStep, ActionValue
 from ..prompt import build_system_prompt
 from ..skills import get_registry
@@ -72,6 +72,7 @@ class ChatEntry:
     role: str  # "user" | "assistant" | "system"
     text: str
     skill_name: str | None = None
+    stage: str = ""
     traces: list[str] = field(default_factory=list)
     trace_collapsed: bool = False
     raw_data: Any = None
@@ -170,9 +171,31 @@ class OpenUIViApp:
     def _mark_dirty(self) -> None:
         self.need_redraw = True
 
+    @staticmethod
+    def _stage_from_message(msg: str) -> str:
+        low = msg.strip().lower()
+        if low.startswith("scraping "):
+            return low
+        if any(k in low for k in ("fetching ", "querying ", "scraping ", "executing tool:")):
+            # Extract concise source name
+            src = low.split(":", 1)[-1].strip() if ":" in low else low
+            for prefix in ("fetching ", "querying ", "scraping "):
+                if src.startswith(prefix):
+                    src = src[len(prefix) :]
+            src = src.rstrip(".").split("(")[0].strip()
+            return f"scraping {src[:28]}" if src else "scraping"
+        if any(k in low for k in ("rendering", "parsing", "streaming openui")):
+            return "rendering"
+        if "thinking" in low:
+            return "thinking"
+        return ""
+
     def _add_trace(self, msg: str) -> None:
         if self.chat_log and self.chat_log[-1].role == "assistant":
             self.chat_log[-1].traces.append(msg)
+            stage = self._stage_from_message(msg)
+            if stage:
+                self.chat_log[-1].stage = stage
         self.status_text = msg
         self.need_redraw = True
 
@@ -271,7 +294,7 @@ class OpenUIViApp:
         """Route user prompt through demo mode, auto-discovered Skills, or OpenUI Gateway."""
         if not edit_mode and user_prompt not in ("ops_diag", "ops_form") and not user_prompt.startswith(("ops_deployed", "anime_detail")):
             self.chat_log.append(ChatEntry(role="user", text=user_prompt))
-            self.chat_log.append(ChatEntry(role="assistant", text="Thinking...", traces=["Routing request..."]))
+            self.chat_log.append(ChatEntry(role="assistant", text="", stage="thinking", traces=["Routing request..."]))
 
         if self.demo_mode:
             self._launch_demo_for_prompt(user_prompt, push_stack=push_stack)
@@ -287,23 +310,47 @@ class OpenUIViApp:
 
             async def _run_skill() -> None:
                 try:
+                    self._add_trace("thinking")
                     data = await matched_skill.fetch(user_prompt, trace=self._add_trace)
                     self.last_tool_data = data
-                    self._add_trace("Parsing & rendering OpenUI Lang...")
+                    self._add_trace("thinking")
                     program = matched_skill.render(data)
+                    self._add_trace("rendering")
+                    summary = ""
+                    if hasattr(matched_skill, "summarize"):
+                        summary = str(matched_skill.summarize(data) or "")
+                    if not summary:
+                        summary = str(data.get("summary") or f"Here are the latest {matched_skill.name} results ({data.get('source', 'live')}).")
                     if self.chat_log and self.chat_log[-1].role == "assistant":
-                        self.chat_log[-1].text = f"Rendered via `{matched_skill.name}` skill ({data.get('source', 'live')})."
                         self.chat_log[-1].raw_data = data
+                        self.chat_log[-1].text = ""
+
+                    total_len = max(1, len(program))
+                    streamed_chars = 0
+
+                    def _on_skill_delta(ch: str) -> None:
+                        nonlocal streamed_chars
+                        streamed_chars += len(ch)
+                        self.stream_parser.push(ch, is_final=False)
+                        if self.chat_log and self.chat_log[-1].role == "assistant":
+                            cut = min(len(summary), max(1, int(len(summary) * (streamed_chars / total_len))))
+                            self.chat_log[-1].text = summary[:cut]
+                        self._mark_dirty()
+
+                    def _on_skill_done() -> None:
+                        self.stream_parser.finish()
+                        if self.chat_log and self.chat_log[-1].role == "assistant":
+                            self.chat_log[-1].text = summary
+                            self.chat_log[-1].stage = ""
+                        self.is_streaming = False
+                        self.last_latency_ms = int((time.monotonic() - self._start_ts) * 1000)
+                        self.status_text = f"Ready ({matched_skill.name})"
+                        self._mark_dirty()
+
                     await stream_text_chunks(
                         program,
-                        on_delta=lambda ch: (self.stream_parser.push(ch, is_final=False), self._mark_dirty()),
-                        on_done=lambda: (
-                            self.stream_parser.finish(),
-                            setattr(self, "is_streaming", False),
-                            setattr(self, "last_latency_ms", int((time.monotonic() - self._start_ts) * 1000)),
-                            setattr(self, "status_text", f"Ready ({matched_skill.name})"),
-                            self._mark_dirty(),
-                        ),
+                        on_delta=_on_skill_delta,
+                        on_done=_on_skill_done,
                         chunk_size=64,
                         interval=0.008,
                     )
@@ -313,6 +360,9 @@ class OpenUIViApp:
                     self.is_streaming = False
                     self.error_message = f"Skill `{matched_skill.name}` error: {exc}"
                     self.status_text = "Error"
+                    if self.chat_log and self.chat_log[-1].role == "assistant":
+                        self.chat_log[-1].stage = ""
+                        self.chat_log[-1].text = f"Skill `{matched_skill.name}` failed."
                     self._mark_dirty()
 
             self._stream_task = asyncio.create_task(_run_skill())
@@ -380,6 +430,10 @@ class OpenUIViApp:
 
         def on_delta(d: str) -> None:
             self.stream_parser.push(d, is_final=False)
+            if self.chat_log and self.chat_log[-1].role == "assistant":
+                self.chat_log[-1].stage = "rendering"
+                if not self.chat_log[-1].text:
+                    self.chat_log[-1].text = "Streaming OpenUI Lang UI to right pane..."
             self.need_redraw = True
 
         def on_done(_full: str) -> None:
@@ -388,6 +442,7 @@ class OpenUIViApp:
             self.last_latency_ms = int((time.monotonic() - self._start_ts) * 1000)
             self.status_text = "Ready"
             if self.chat_log and self.chat_log[-1].role == "assistant":
+                self.chat_log[-1].stage = ""
                 self.chat_log[-1].text = "Streamed OpenUI Lang UI to right pane."
             self.need_redraw = True
             asyncio.create_task(self._run_pending_queries())
@@ -397,6 +452,7 @@ class OpenUIViApp:
             self.error_message = err
             self.status_text = "Error"
             if self.chat_log and self.chat_log[-1].role == "assistant":
+                self.chat_log[-1].stage = ""
                 self.chat_log[-1].text = f"Error: {err.splitlines()[0]}"
             self.need_redraw = True
 
@@ -547,8 +603,12 @@ class OpenUIViApp:
                         for ti, tr in enumerate(entry.traces):
                             branch = "└─" if ti == len(entry.traces) - 1 else "├─"
                             lines.append(f"  {FG_BORDER}{branch}{RESET} {FG_MUTED}{truncate_ansi(tr, max(8, width - 6))}{RESET}")
-                for wl in wrap_plain(entry.text, max(10, width - 2)):
-                    lines.append(f"  {FG_TEXT}{wl}{RESET}")
+                if self.is_streaming and entry is self.chat_log[-1] and entry.stage:
+                    spin = _SPINNER[self.spinner_idx % len(_SPINNER)]
+                    lines.append(f"  {FG_YELLOW}{spin} {truncate_ansi(entry.stage, max(8, width - 8))}...{RESET}")
+                if entry.text:
+                    for wl in wrap_plain(entry.text, max(10, width - 2)):
+                        lines.append(f"  {FG_TEXT}{wl}{RESET}")
             lines.append("")
 
         # Search highlight pass if search_query active
@@ -581,7 +641,19 @@ class OpenUIViApp:
         # Build Right Pane (OpenUI Render or Source Inspector / Raw)
         self.active_modal = None
         if self.error_message:
-            right_lines = [f"{FG_RED}{truncate_ansi(l, right_inner_w)}{RESET}" for l in self.error_message.splitlines()]
+            err_title = "Request Error"
+            err_body = self.error_message.strip()
+            err_prog = f'root = Card([Callout("error", {json.dumps(err_title)}, {json.dumps(err_body)})])'
+            err_ev = evaluate_program(parse_program(err_prog))
+            blk, _ = render_document(
+                err_ev,
+                width=right_inner_w,
+                form_state={},
+                page_fields={},
+                validation_errors={},
+                image_manager=self.image_manager,
+            )
+            right_lines = blk.lines
             self.focusables = []
             self.doc_images = []
         elif self.raw_mode:
@@ -1234,10 +1306,12 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
                 self.show_welcome()
                 self.active_pane = "CHAT"
                 self.vim_mode = "INSERT"
-            tick = 0
+            last_spin = time.monotonic()
             while self.running:
-                if self.is_streaming and tick % 3 == 0:
+                now = time.monotonic()
+                if self.is_streaming and (now - last_spin) >= 0.10:
                     self.spinner_idx += 1
+                    last_spin = now
                     self.need_redraw = True
                 if self.need_redraw:
                     self._render_ui()
@@ -1247,7 +1321,6 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
                     self._handle_key(key)
                 else:
                     await asyncio.sleep(0.015)
-                tick += 1
         finally:
             self._cancel_stream()
             self.screen.exit()
