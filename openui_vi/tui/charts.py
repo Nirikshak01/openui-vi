@@ -7,8 +7,10 @@ from typing import Any
 
 from .ansi import (
     FG_BORDER,
+    FG_GREEN,
     FG_HEADER,
     FG_MUTED,
+    FG_RED,
     FG_TEXT,
     RESET,
     SERIES_COLORS,
@@ -359,3 +361,60 @@ def render_radar_chart(
     width: int,
 ) -> list[str]:
     return render_bar_chart(labels, series_list, width, height=5)
+
+
+def render_candlestick_chart(
+    labels: list[Any],
+    candles: list[Any],
+    width: int,
+    height: int = 8,
+) -> list[str]:
+    """Render OHLC candlestick chart using Unicode box-drawing wicks and solid bodies."""
+    parsed: list[tuple[float, float, float, float]] = []
+    for c in candles:
+        if isinstance(c, dict):
+            parsed.append((_to_float(c.get("o")), _to_float(c.get("h")), _to_float(c.get("l")), _to_float(c.get("c"))))
+        elif isinstance(c, (list, tuple)) and len(c) >= 4:
+            parsed.append((_to_float(c[0]), _to_float(c[1]), _to_float(c[2]), _to_float(c[3])))
+
+    if not parsed:
+        return [f"{FG_MUTED}(no candlestick data){RESET}"]
+
+    pmin = min(l for _, _, l, _ in parsed)
+    pmax = max(h for _, h, _, _ in parsed)
+    if math.isclose(pmin, pmax):
+        pmax = pmin + 1.0
+
+    y_lbl_w = max(len(_fmt_num(pmin)), len(_fmt_num(pmax)), 5)
+    avail = max(12, width - y_lbl_w - 3)
+    max_candles = min(len(parsed), avail // 2)
+    parsed = parsed[-max_candles:]
+    col_step = max(2, avail // max(1, len(parsed)))
+
+    rows_out: list[str] = []
+    for row in range(height, 0, -1):
+        r_low = pmin + ((row - 1) / height) * (pmax - pmin)
+        r_high = pmin + (row / height) * (pmax - pmin)
+        yl = _fmt_num(pmax) if row == height else (_fmt_num(pmin) if row == 1 else "")
+        segs: list[str] = []
+        for o, h, l, c in parsed:
+            col = FG_GREEN if c >= o else FG_RED
+            body_lo, body_hi = min(o, c), max(o, c)
+            if body_hi >= r_low and body_lo <= r_high:
+                ch = f"{col}█{RESET}"
+            elif h >= r_low and l <= r_high:
+                ch = f"{col}│{RESET}"
+            else:
+                ch = " "
+            segs.append(ch + (" " * (col_step - 1)))
+        rows_out.append(f"{FG_MUTED}{yl:>{y_lbl_w}}{RESET} {FG_BORDER}│{RESET}{''.join(segs)}")
+
+    rows_out.append((" " * (y_lbl_w + 1)) + f"{FG_BORDER}└" + ("─" * (len(parsed) * col_step)) + RESET)
+    if labels:
+        l0 = str(labels[0])[:8]
+        l1 = str(labels[-1])[:8]
+        span = len(parsed) * col_step
+        xrow = l0 + (" " * max(1, span - len(l0) - len(l1))) + l1
+        rows_out.append((" " * (y_lbl_w + 2)) + f"{FG_MUTED}{xrow[:span]}{RESET}")
+    rows_out.append(f"  {FG_GREEN}█{RESET} {FG_TEXT}Bullish{RESET}   {FG_RED}█{RESET} {FG_TEXT}Bearish{RESET}")
+    return rows_out

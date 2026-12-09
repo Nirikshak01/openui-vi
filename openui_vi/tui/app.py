@@ -1,11 +1,13 @@
-"""Fullscreen Vim-native TUI application with navigation stack, overlays, and live streaming."""
+"""viframe / openui-vi split-pane Vim-native Terminal OS for OpenUI Lang 1.0."""
 
 from __future__ import annotations
 
 import asyncio
 import copy
 import json
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ..config import AppConfig
@@ -13,14 +15,18 @@ from ..demo import (
     DEMO_ANIME_PROGRAM,
     build_demo_anime_detail,
     build_demo_math_program,
+    build_demo_ops_deploy_form,
+    build_demo_ops_deployed,
+    build_demo_ops_diagnostics,
     build_demo_ops_program,
     register_demo_images,
     stream_text_chunks,
 )
 from ..gateway import stream_gateway_with_tools
-from ..lang import StreamingParser, evaluate_program, merge_statements, parse_program, validate_field
-from ..lang.evaluator import ActionStep, ActionValue, ElementNode
+from ..lang import StreamingParser, evaluate_program, merge_statements, validate_field
+from ..lang.evaluator import ActionStep, ActionValue
 from ..prompt import build_system_prompt
+from ..skills import get_registry
 from ..tools.router import execute_tool
 from ..tools.system import copy_to_clipboard, open_url
 from .ansi import (
@@ -43,14 +49,31 @@ from .ansi import (
     FG_YELLOW,
     RESET,
     pad_ansi,
+    strip_ansi,
     truncate_ansi,
     visible_len,
+    wrap_plain,
 )
-from .components import Focusable, ImageSlot, ModalSpec, RenderedBlock, render_document, render_node, RenderContext
+from .components import Focusable, ImageSlot, ModalSpec, RenderedBlock, RenderContext, render_document, render_node
 from .image import ImageManager, ImagePlacement
 from .terminal import TerminalScreen
 
 _SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
+SPLASH_LOGO = (
+    "▣ viframe",
+    "Zero-Browser Vim-Native OpenUI Lang 1.0 Terminal OS",
+)
+
+
+@dataclass
+class ChatEntry:
+    role: str  # "user" | "assistant" | "system"
+    text: str
+    skill_name: str | None = None
+    traces: list[str] = field(default_factory=list)
+    trace_collapsed: bool = False
+    raw_data: Any = None
 
 
 @dataclass
@@ -63,10 +86,11 @@ class ViewState:
     scroll_y: int = 0
     focus_idx: int = 0
     messages: list[dict[str, Any]] = field(default_factory=list)
+    raw_data: Any = None
 
 
 class OpenUIViApp:
-    """Interactive Vim-native TUI OS for OpenUI Lang 1.0."""
+    """Split-pane Vim-native Terminal OS: Chat/Trace (left) + Live OpenUI Render (right)."""
 
     def __init__(self, config: AppConfig, demo_mode: str | None = None) -> None:
         self.config = config
@@ -74,6 +98,10 @@ class OpenUIViApp:
         self.running = False
         self.need_redraw = True
         self.raw_mode = False
+
+        self.theme_name = "midnight"  # "midnight" | "ansi256"
+        self.active_pane = "UI"  # "UI" | "CHAT"
+        self.vim_mode = "NORMAL"  # "NORMAL" | "INSERT" | "COMMAND" | "SEARCH"
 
         self.image_manager = ImageManager(
             cache_dir=config.cache_dir,
@@ -84,14 +112,29 @@ class OpenUIViApp:
             register_demo_images(self.image_manager)
 
         self.screen = TerminalScreen(image_manager=self.image_manager)
+        self.skill_registry = get_registry()
         self.stack: list[ViewState] = []
 
-        self.title = "openui-vi"
+        self.title = "viframe · OpenUI Lang 1.0"
         self.status_text = "Ready"
         self.is_streaming = False
         self.error_message: str | None = None
         self.toast_message: str | None = None
         self.spinner_idx = 0
+        self.last_latency_ms = 0
+        self._start_ts = time.monotonic()
+
+        self.chat_log: list[ChatEntry] = []
+        self.chat_scroll_y = 0
+        self.chat_input = ""
+        self.command_buffer = ""
+        self.search_query = ""
+        self.search_matches: list[int] = []
+        self.search_match_idx = 0
+
+        self.show_help = False
+        self.show_inspector = False
+        self.last_tool_data: Any = None
 
         self.stream_parser = StreamingParser()
         self.state_store: dict[str, Any] = {}
@@ -108,8 +151,8 @@ class OpenUIViApp:
         self.doc_images: list[ImageSlot] = []
         self.active_modal: ModalSpec | None = None
 
-        # Bottom inline mode: None | "prompt" | "input"
-        self.bottom_mode: str | None = None
+        # Inline field editor (when activating Input in UI pane)
+        self.bottom_mode: str | None = None  # None | "input"
         self.bottom_label: str = ""
         self.bottom_buffer: str = ""
         self.bottom_target: Focusable | None = None
@@ -126,6 +169,12 @@ class OpenUIViApp:
     def _mark_dirty(self) -> None:
         self.need_redraw = True
 
+    def _add_trace(self, msg: str) -> None:
+        if self.chat_log and self.chat_log[-1].role == "assistant":
+            self.chat_log[-1].traces.append(msg)
+        self.status_text = msg
+        self.need_redraw = True
+
     def _push_history(self) -> None:
         self.stack.append(
             ViewState(
@@ -137,6 +186,7 @@ class OpenUIViApp:
                 scroll_y=self.scroll_y,
                 focus_idx=self.focus_idx,
                 messages=copy.deepcopy(self.messages),
+                raw_data=self.last_tool_data,
             )
         )
 
@@ -152,6 +202,7 @@ class OpenUIViApp:
         self.scroll_y = prev.scroll_y
         self.focus_idx = prev.focus_idx
         self.messages = prev.messages
+        self.last_tool_data = prev.raw_data
         self.error_message = None
         self.status_text = "Returned"
         self.stream_parser = StreamingParser()
@@ -182,13 +233,61 @@ class OpenUIViApp:
         self.error_message = None
         self.is_streaming = True
         self.status_text = "Streaming..."
+        self._start_ts = time.monotonic()
         self.need_redraw = True
 
     def launch_prompt(self, user_prompt: str, edit_mode: bool = False, push_stack: bool = False) -> None:
+        """Route user prompt through demo mode, auto-discovered Skills, or OpenUI Gateway."""
+        if not edit_mode and user_prompt not in ("ops_diag", "ops_form") and not user_prompt.startswith(("ops_deployed", "anime_detail")):
+            self.chat_log.append(ChatEntry(role="user", text=user_prompt))
+            self.chat_log.append(ChatEntry(role="assistant", text="Thinking...", traces=["Routing request..."]))
+
         if self.demo_mode:
             self._launch_demo_for_prompt(user_prompt, push_stack=push_stack)
             return
 
+        # 1. Check auto-discovered live Skills (unless editing existing non-skill UI)
+        matched_skill = None if edit_mode else self.skill_registry.match(user_prompt)
+        if matched_skill is not None:
+            self._start_new_stream(f"{matched_skill.name} · {truncate_ansi(user_prompt, 32)}", push_stack=push_stack)
+            if self.chat_log and self.chat_log[-1].role == "assistant":
+                self.chat_log[-1].skill_name = matched_skill.name
+                self.chat_log[-1].traces = [f"Matched skill `{matched_skill.name}`"]
+
+            async def _run_skill() -> None:
+                try:
+                    data = await matched_skill.fetch(user_prompt, trace=self._add_trace)
+                    self.last_tool_data = data
+                    self._add_trace("Parsing & rendering OpenUI Lang...")
+                    program = matched_skill.render(data)
+                    if self.chat_log and self.chat_log[-1].role == "assistant":
+                        self.chat_log[-1].text = f"Rendered via `{matched_skill.name}` skill ({data.get('source', 'live')})."
+                        self.chat_log[-1].raw_data = data
+                    await stream_text_chunks(
+                        program,
+                        on_delta=lambda ch: (self.stream_parser.push(ch, is_final=False), self._mark_dirty()),
+                        on_done=lambda: (
+                            self.stream_parser.finish(),
+                            setattr(self, "is_streaming", False),
+                            setattr(self, "last_latency_ms", int((time.monotonic() - self._start_ts) * 1000)),
+                            setattr(self, "status_text", f"Ready ({matched_skill.name})"),
+                            self._mark_dirty(),
+                        ),
+                        chunk_size=64,
+                        interval=0.008,
+                    )
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    self.is_streaming = False
+                    self.error_message = f"Skill `{matched_skill.name}` error: {exc}"
+                    self.status_text = "Error"
+                    self._mark_dirty()
+
+            self._stream_task = asyncio.create_task(_run_skill())
+            return
+
+        # 2. Edit-mode incremental patching via Gateway
         if edit_mode and self.stream_parser.buffer.strip():
             self._pending_patch_base = self.stream_parser.buffer
             self._cancel_stream()
@@ -215,7 +314,10 @@ class OpenUIViApp:
                 self.messages.append({"role": "user", "content": user_prompt})
                 self.messages.append({"role": "assistant", "content": merged})
                 self.is_streaming = False
+                self.last_latency_ms = int((time.monotonic() - self._start_ts) * 1000)
                 self.status_text = "Patched"
+                if self.chat_log and self.chat_log[-1].role == "assistant":
+                    self.chat_log[-1].text = "Applied incremental editMode patch."
                 self.need_redraw = True
 
             def on_error(err: str) -> None:
@@ -230,15 +332,16 @@ class OpenUIViApp:
                     self.config,
                     msgs,
                     on_delta=on_delta,
-                    on_status=lambda s: setattr(self, "status_text", s) or self._mark_dirty(),
+                    on_status=self._add_trace,
                     on_done=on_done,
                     on_error=on_error,
                 )
             )
             return
 
-        self._start_new_stream(truncate_ansi(user_prompt, 48), push_stack=push_stack)
-        self.status_text = "Thinking / Running tools..."
+        # 3. Full OpenUI Gateway + tool-calling loop
+        self._start_new_stream(truncate_ansi(user_prompt, 42), push_stack=push_stack)
+        self._add_trace("Thinking / Running tools...")
         self.messages = [
             {"role": "system", "content": build_system_prompt(edit_mode=False)},
             {"role": "user", "content": user_prompt},
@@ -251,7 +354,10 @@ class OpenUIViApp:
         def on_done(_full: str) -> None:
             self.stream_parser.finish()
             self.is_streaming = False
+            self.last_latency_ms = int((time.monotonic() - self._start_ts) * 1000)
             self.status_text = "Ready"
+            if self.chat_log and self.chat_log[-1].role == "assistant":
+                self.chat_log[-1].text = "Streamed OpenUI Lang UI to right pane."
             self.need_redraw = True
             asyncio.create_task(self._run_pending_queries())
 
@@ -259,6 +365,8 @@ class OpenUIViApp:
             self.is_streaming = False
             self.error_message = err
             self.status_text = "Error"
+            if self.chat_log and self.chat_log[-1].role == "assistant":
+                self.chat_log[-1].text = f"Error: {err.splitlines()[0]}"
             self.need_redraw = True
 
         self._stream_task = asyncio.create_task(
@@ -266,7 +374,7 @@ class OpenUIViApp:
                 self.config,
                 self.messages,
                 on_delta=on_delta,
-                on_status=lambda s: setattr(self, "status_text", s) or self._mark_dirty(),
+                on_status=self._add_trace,
                 on_done=on_done,
                 on_error=on_error,
             )
@@ -280,7 +388,7 @@ class OpenUIViApp:
             title = "Anime Detail View"
         elif low in ("back", "return"):
             if not self._pop_history():
-                self._launch_demo_for_prompt("anime", push_stack=False)
+                self._launch_demo_for_prompt("ops", push_stack=False)
             return
         elif low.startswith("math:") or any(tok in low for tok in ("solve", "x^", "= 0", "plot")):
             expr = low.split(":", 1)[1] if low.startswith("math:") else prompt
@@ -289,28 +397,26 @@ class OpenUIViApp:
             prog = build_demo_math_program(expr)
             title = f"Math: {expr[:30]}"
         elif low == "ops_diag":
-            from ..demo import build_demo_ops_diagnostics
             prog = build_demo_ops_diagnostics()
             title = "Diagnostics Report"
         elif low == "ops_form":
-            from ..demo import build_demo_ops_deploy_form
             prog = build_demo_ops_deploy_form()
             title = "Deploy Configuration"
         elif low.startswith("ops_deployed"):
-            from ..demo import build_demo_ops_deployed
             prog = build_demo_ops_deployed(self.form_state)
             title = "Deployment Triggered"
-        elif low.startswith("ops") or low.startswith("sys") or any(tok in low for tok in ("ops", "system", "cpu", "process", "metric", "service")):
-            prog = build_demo_ops_program()
-            title = "OpenUI · Service & System Control Center"
         elif low == "anime":
             prog = DEMO_ANIME_PROGRAM
             title = "Demo: Anime Explorer"
         else:
             prog = build_demo_ops_program()
-            title = "OpenUI · Service & System Control Center"
+            title = "viframe · Service & System Control Center"
 
         self._start_new_stream(title, push_stack=push_stack)
+        if self.chat_log and self.chat_log[-1].role == "assistant":
+            self.chat_log[-1].traces = ["Loaded offline simulator", "Parsing OpenUI Lang 1.0..."]
+            self.chat_log[-1].text = f"Rendered `{title}`."
+
         self._stream_task = asyncio.create_task(
             stream_text_chunks(
                 prog,
@@ -318,6 +424,7 @@ class OpenUIViApp:
                 on_done=lambda: (
                     self.stream_parser.finish(),
                     setattr(self, "is_streaming", False),
+                    setattr(self, "last_latency_ms", int((time.monotonic() - self._start_ts) * 1000)),
                     setattr(self, "status_text", "Ready (Offline Demo)"),
                     self._mark_dirty(),
                 ),
@@ -328,15 +435,14 @@ class OpenUIViApp:
         parsed = self.stream_parser._last_result
         if not parsed or not parsed.query_statements:
             return
-        eval_res = evaluate_program(parsed, state_store=self.state_store, is_final=True)
         changed = False
         for q in parsed.query_statements:
-            # Evaluate query tool & args
             tool_res = await execute_tool(
                 str(q.ast.args[0].value if q.ast.args else ""),
                 {},
             )
             self.query_cache[q.name] = tool_res
+            self.last_tool_data = tool_res
             changed = True
         if changed:
             self.need_redraw = True
@@ -344,7 +450,17 @@ class OpenUIViApp:
     def _evaluate_and_render_doc(self, width: int) -> tuple[RenderedBlock, list[ModalSpec]]:
         parsed = self.stream_parser._last_result
         if parsed is None:
-            return RenderedBlock(lines=[f"{FG_MUTED}Initializing...{RESET}"]), []
+            return (
+                RenderedBlock(
+                    lines=[
+                        f"{BOLD}{FG_HEADER}{SPLASH_LOGO[0]}{RESET}",
+                        f"{FG_MUTED}{SPLASH_LOGO[1]}{RESET}",
+                        "",
+                        f"{FG_SUBTITLE}Press `i` to type in chat, `:` for commands, `?` for help.{RESET}",
+                    ]
+                ),
+                [],
+            )
 
         eval_res = evaluate_program(
             parsed,
@@ -355,7 +471,6 @@ class OpenUIViApp:
         )
         self.state_store = eval_res.state
 
-        # First pass to get current focusables so we know focused_id cleanly
         blk_probe, _ = render_document(
             eval_res,
             width=width,
@@ -366,7 +481,7 @@ class OpenUIViApp:
             focused_id=None,
         )
         focs = blk_probe.focusables
-        focused_id = focs[self.focus_idx % len(focs)].id if focs else None
+        focused_id = focs[self.focus_idx % len(focs)].id if (focs and self.active_pane == "UI") else None
 
         blk, _ = render_document(
             eval_res,
@@ -379,27 +494,72 @@ class OpenUIViApp:
         )
         return blk, blk.modals
 
+    def _build_chat_lines(self, width: int) -> list[str]:
+        lines: list[str] = [
+            f"{BOLD}{FG_HEADER}{SPLASH_LOGO[0]}{RESET} {FG_MUTED}v0.1{RESET}",
+            f"{FG_BORDER}{'─' * width}{RESET}",
+        ]
+        if not self.chat_log:
+            lines.append(f"{FG_MUTED}Type `i` to ask anything (anime, crypto, github, :open <url>).{RESET}")
+        for entry in self.chat_log:
+            if entry.role == "user":
+                for idx, wl in enumerate(wrap_plain(entry.text, max(10, width - 2))):
+                    prefix = f"{FG_ACCENT}> {RESET}" if idx == 0 else "  "
+                    lines.append(prefix + f"{BOLD}{FG_TEXT}{wl}{RESET}")
+            else:
+                tag = f" ({entry.skill_name})" if entry.skill_name else ""
+                lines.append(f"{FG_GREEN}●{RESET} {FG_SUBTITLE}viframe{tag}{RESET}")
+                if entry.traces:
+                    if entry.trace_collapsed:
+                        lines.append(f"  {FG_MUTED}▸ {len(entry.traces)} trace steps (press `t` to expand){RESET}")
+                    else:
+                        for ti, tr in enumerate(entry.traces):
+                            branch = "└─" if ti == len(entry.traces) - 1 else "├─"
+                            lines.append(f"  {FG_BORDER}{branch}{RESET} {FG_MUTED}{truncate_ansi(tr, max(8, width - 6))}{RESET}")
+                for wl in wrap_plain(entry.text, max(10, width - 2)):
+                    lines.append(f"  {FG_TEXT}{wl}{RESET}")
+            lines.append("")
+
+        # Search highlight pass if search_query active
+        if self.search_query:
+            qlow = self.search_query.lower()
+            out: list[str] = []
+            for l in lines:
+                if qlow in strip_ansi(l).lower():
+                    out.append(f"{BG_SURFACE}{l}{RESET}")
+                else:
+                    out.append(l)
+            return out
+        return lines
+
     def _render_ui(self) -> None:
         cols, rows = self.screen.get_size()
-        panel_w = max(48, min(cols - 4, 102))
-        panel_h = max(14, rows - 2)
-        left_pad = max(0, (cols - panel_w) // 2)
-        top_pad = max(0, (rows - panel_h) // 2)
-        inner_w = panel_w - 6  # "│  " + inner_w + "  │"
-        body_h = max(4, panel_h - 4)  # top border, status line, blank spacer, body..., bottom border
+        split_mode = cols >= 84
 
+        if split_mode:
+            left_w = max(30, min(46, int(cols * 0.35)))
+            right_w = cols - left_w - 1  # 1 col divider
+        else:
+            left_w = cols
+            right_w = cols
+
+        body_h = max(4, rows - 3)  # top header, pane header, bottom status line
+        right_inner_w = max(24, right_w - 4)
+        left_inner_w = max(20, left_w - 3)
+
+        # Build Right Pane (OpenUI Render or Source Inspector / Raw)
         self.active_modal = None
         if self.error_message:
-            body_lines = [f"{FG_RED}{truncate_ansi(l, inner_w)}{RESET}" for l in self.error_message.splitlines()]
+            right_lines = [f"{FG_RED}{truncate_ansi(l, right_inner_w)}{RESET}" for l in self.error_message.splitlines()]
             self.focusables = []
             self.doc_images = []
         elif self.raw_mode:
-            body_lines = [f"{FG_YELLOW}{truncate_ansi(l, inner_w)}{RESET}" for l in (self.stream_parser.buffer or "").splitlines()]
+            right_lines = [f"{FG_YELLOW}{truncate_ansi(l, right_inner_w)}{RESET}" for l in (self.stream_parser.buffer or "").splitlines()]
             self.focusables = []
             self.doc_images = []
         else:
-            blk, modals = self._evaluate_and_render_doc(inner_w)
-            body_lines = blk.lines
+            blk, modals = self._evaluate_and_render_doc(right_inner_w)
+            right_lines = blk.lines
             self.focusables = blk.focusables
             self.doc_images = blk.images
             if modals:
@@ -410,108 +570,131 @@ class OpenUIViApp:
         else:
             self.focus_idx = 0
 
-        max_scroll = max(0, len(body_lines) - body_h)
+        max_scroll = max(0, len(right_lines) - body_h)
         self.scroll_y = max(0, min(max_scroll, self.scroll_y))
+        right_view = right_lines[self.scroll_y : self.scroll_y + body_h]
+        while len(right_view) < body_h:
+            right_view.append("")
 
-        viewport_lines = body_lines[self.scroll_y : self.scroll_y + body_h]
-        while len(viewport_lines) < body_h:
-            viewport_lines.append("")
+        # Build Left Pane (Chat + Collapsible Trace)
+        chat_lines = self._build_chat_lines(left_inner_w)
+        max_chat_scroll = max(0, len(chat_lines) - body_h)
+        if self.is_streaming:
+            self.chat_scroll_y = max_chat_scroll
+        self.chat_scroll_y = max(0, min(max_chat_scroll, self.chat_scroll_y))
+        chat_view = chat_lines[self.chat_scroll_y : self.chat_scroll_y + body_h]
+        while len(chat_view) < body_h:
+            chat_view.append("")
 
-        # Build centered floating panel lines with solid dark background
-        def _panel_row(content: str) -> str:
-            padded = pad_ansi(truncate_ansi(content, inner_w), inner_w).replace(RESET, RESET + BG_DARK)
-            margin = f"{BG_OUTER}{' ' * left_pad}" if left_pad else ""
-            rmargin = " " * max(0, cols - left_pad - panel_w)
-            return f"{margin}{BG_DARK}{FG_BORDER}│{RESET}{BG_DARK}  {FG_TEXT}{padded}  {FG_BORDER}│{RESET}{BG_OUTER}{rmargin}{RESET}"
-
+        # Top global bar
         spin = _SPINNER[self.spinner_idx % len(_SPINNER)] if self.is_streaming else "✓"
         hist_tag = f"  {FG_ACCENT}[← {len(self.stack)}]{RESET}" if self.stack else ""
-        title_str = f" {truncate_ansi(self.title, max(16, panel_w - 16))}{(' · raw' if self.raw_mode else '')} "
-        side_l = max(2, (panel_w - 2 - visible_len(title_str)) // 2)
-        side_r = max(2, panel_w - 2 - side_l - visible_len(title_str))
-        margin_l = f"{BG_OUTER}{' ' * left_pad}" if left_pad else ""
-        rmargin_str = " " * max(0, cols - left_pad - panel_w)
-        top_border = (
-            f"{margin_l}{BG_DARK}{FG_BORDER}╭{'─' * side_l}"
-            f"{BOLD}{FG_HEADER}{title_str}{RESET}{BG_DARK}{FG_BORDER}{'─' * side_r}╮{RESET}{BG_OUTER}{rmargin_str}{RESET}"
-        )
+        top_left = f" {BOLD}{FG_HEADER}{SPLASH_LOGO[0]}{RESET} {FG_BORDER}│{RESET} {FG_TEXT}{truncate_ansi(self.title, max(16, cols - 48))}{RESET}{hist_tag}"
+        top_right = f"{FG_YELLOW if self.is_streaming else FG_GREEN}{spin} {self.status_text}{RESET}  {FG_MUTED}[img:{self.image_manager.protocol}] {self.last_latency_ms}ms{RESET} "
+        tgap = max(1, cols - visible_len(top_left) - visible_len(top_right))
+        top_bar = f"{BG_SURFACE}{top_left}{' ' * tgap}{top_right}{RESET}"
 
-        status_left = f"{FG_YELLOW if self.is_streaming else FG_MUTED}{spin} {self.status_text}{RESET}{hist_tag}"
-        toast_s = f"  {FG_GREEN}{self.toast_message}{RESET}" if self.toast_message else ""
-        scroll_s = f"{FG_MUTED}[img:{self.image_manager.protocol}]  {int(round((self.scroll_y / max(1, max_scroll)) * 100)) if max_scroll else 100}%{RESET}"
-        sgap = max(1, inner_w - visible_len(status_left + toast_s) - visible_len(scroll_s))
-        status_row = _panel_row(f"{status_left}{toast_s}{' ' * sgap}{scroll_s}")
-        spacer_row = _panel_row("")
-
-        panel_lines = [top_border, status_row, spacer_row] + [_panel_row(l) for l in viewport_lines]
-
-        # Bottom border with centered keyhints or inline `/` / `Input` prompt
-        if self.bottom_mode is not None:
-            prompt_prefix = "/" if self.bottom_mode == "prompt" else f"{self.bottom_label}: "
-            ftext = f" {BOLD}{FG_YELLOW}{prompt_prefix}{RESET}{BG_DARK}{FG_TEXT}{self.bottom_buffer}█ "
-            ftext = truncate_ansi(ftext, panel_w - 6)
+        # Pane subheaders
+        chat_hdr_col = f"{BOLD}{FG_ACCENT}" if self.active_pane == "CHAT" else FG_MUTED
+        ui_hdr_col = f"{BOLD}{FG_ACCENT}" if self.active_pane == "UI" else FG_MUTED
+        if split_mode:
+            lh = pad_ansi(f" {chat_hdr_col}CHAT & TRACE{RESET}", left_w)
+            rh = pad_ansi(f"  {ui_hdr_col}OPENUI RENDER{RESET} {FG_MUTED}({len(self.focusables)} widgets){RESET}", right_w)
+            pane_bar = f"{BG_DARK}{lh}{FG_BORDER}│{RESET}{BG_DARK}{rh}{RESET}"
         else:
-            ftext = f" {FG_SUBTITLE}[Tab/j/k] Focus  [CR] Activate  [Backspace/u] Back  [/] Refine  [r] Raw  [q] Quit "
-            ftext = truncate_ansi(ftext, panel_w - 6)
-        f_l = max(2, (panel_w - 2 - visible_len(ftext)) // 2)
-        f_r = max(2, panel_w - 2 - f_l - visible_len(ftext))
-        bot_border = (
-            f"{margin_l}{BG_DARK}{FG_BORDER}╰{'─' * f_l}{RESET}{BG_DARK}"
-            f"{ftext.replace(RESET, RESET + BG_DARK)}{FG_BORDER}{'─' * f_r}╯{RESET}{BG_OUTER}{rmargin_str}{RESET}"
-        )
-        panel_lines.append(bot_border)
+            lbl = "CHAT & TRACE" if self.active_pane == "CHAT" else "OPENUI RENDER"
+            pane_bar = pad_ansi(f"{BG_DARK} {BOLD}{FG_ACCENT}{lbl}{RESET}", cols)
 
-        blank_outer = f"{BG_OUTER}{' ' * cols}{RESET}"
-        frame_lines = [blank_outer] * top_pad + panel_lines
-        while len(frame_lines) < rows:
-            frame_lines.append(blank_outer)
+        # Assemble body rows
+        frame_lines: list[str] = [top_bar, pane_bar]
+        for r in range(body_h):
+            if split_mode:
+                lcell = pad_ansi(truncate_ansi(" " + chat_view[r], left_w), left_w).replace(RESET, RESET + BG_DARK)
+                rcell = pad_ansi(truncate_ansi("  " + right_view[r], right_w), right_w).replace(RESET, RESET + BG_DARK)
+                frame_lines.append(f"{BG_DARK}{lcell}{FG_BORDER}│{RESET}{BG_DARK}{rcell}{RESET}")
+            else:
+                src_line = chat_view[r] if self.active_pane == "CHAT" else right_view[r]
+                cell = pad_ansi(truncate_ansi("  " + src_line, cols), cols).replace(RESET, RESET + BG_DARK)
+                frame_lines.append(f"{BG_DARK}{cell}{RESET}")
 
-        # Convert visible ImageSlots to 1-based terminal screen coordinates
-        body_screen_top = top_pad + 4  # 1-based: top_pad + top_border(1) + status(2) + spacer(3) -> body row 1 is top_pad+4
-        body_screen_bot = top_pad + panel_h - 1  # bottom border row (exclusive for body)
-        body_screen_left = left_pad + 4  # 1-based: left_pad + "│  "(3) -> content col 0 is left_pad+4
+        # Calculate exact 1-based screen coordinates for Kitty/Sixel placements in Right Pane
+        body_screen_top = 3  # 1-based row after top_bar(1) and pane_bar(2)
+        body_screen_bot = rows  # bottom status bar is row `rows`
+        body_screen_left = (left_w + 4) if split_mode else 3  # 1-based col after divider + 2 spaces
 
         placements: list[ImagePlacement] = []
-        for im in self.doc_images:
-            s_row = body_screen_top + (im.doc_row - self.scroll_y)
-            s_col = body_screen_left + im.doc_col
-            if s_row >= body_screen_top and (s_row + im.rows - 1) < body_screen_bot:
-                placements.append(
-                    ImagePlacement(
-                        url=im.url,
-                        screen_row=s_row,
-                        screen_col=s_col,
-                        cols=im.cols,
-                        rows=im.rows,
-                        image_id=self.image_manager.get_image_id(im.url),
-                        alt=im.alt,
+        if split_mode or self.active_pane == "UI":
+            for im in self.doc_images:
+                s_row = body_screen_top + (im.doc_row - self.scroll_y)
+                s_col = body_screen_left + im.doc_col
+                if s_row >= body_screen_top and (s_row + im.rows - 1) < body_screen_bot:
+                    placements.append(
+                        ImagePlacement(
+                            url=im.url,
+                            screen_row=s_row,
+                            screen_col=s_col,
+                            cols=im.cols,
+                            rows=im.rows,
+                            image_id=self.image_manager.get_image_id(im.url),
+                            alt=im.alt,
+                        )
                     )
-                )
 
-        # Render Select Picker Overlay or Modal Overlay + Guardrail #1 occlusion filtering
+        # Overlays: Which-key Help (`?`), Source Inspector (`e`), Select Picker, or Modal
         overlay_rect: tuple[int, int, int, int] | None = None
-        if self.select_target is not None:
-            opts = self.select_target.options or []
-            ow = min(panel_w - 8, max(32, max([visible_len(o["label"]) for o in opts] or [16]) + 10))
-            oh = min(body_h, len(opts) + 4)
-            top = max(body_screen_top, (rows - oh) // 2)
-            left = max(left_pad + 2, (cols - ow) // 2)
+
+        def _draw_overlay(title: str, content_lines: list[str], w_target: int) -> None:
+            nonlocal overlay_rect
+            ow = min(cols - 4, w_target)
+            oh = min(body_h, len(content_lines) + 2)
+            top = max(3, (rows - oh) // 2)
+            left = max(2, (cols - ow) // 2)
             overlay_rect = (top, left, top + oh - 1, left + ow - 1)
-            box = [f"{BG_DARK}{FG_ACCENT}╭─ Select: {truncate_ansi(self.select_target.label, ow - 14)} {'─' * max(0, ow - 13 - len(self.select_target.label))}╮{RESET}"]
-            for idx, opt in enumerate(opts[: oh - 2]):
-                sel = idx == self.select_idx
-                marker = "▸ " if sel else "  "
-                txt = pad_ansi(truncate_ansi(marker + opt["label"], ow - 4), ow - 4)
-                st = f"{BG_FOCUS}{BOLD}" if sel else f"{BG_DARK}{FG_TEXT}"
-                box.append(f"{BG_DARK}{FG_ACCENT}│{RESET}{BG_DARK} {st}{txt}{RESET}{BG_DARK} {FG_ACCENT}│{RESET}")
+            tstr = truncate_ansi(title, ow - 6)
+            box = [f"{BG_DARK}{FG_ACCENT}╭─ {tstr} {'─' * max(0, ow - 5 - visible_len(tstr))}╮{RESET}"]
+            for cl in content_lines[: oh - 2]:
+                inner_cl = pad_ansi(truncate_ansi(cl, ow - 4), ow - 4).replace(RESET, RESET + BG_DARK)
+                box.append(f"{BG_DARK}{FG_ACCENT}│{RESET}{BG_DARK} {inner_cl} {FG_ACCENT}│{RESET}")
             box.append(f"{BG_DARK}{FG_ACCENT}╰{'─' * (ow - 2)}╯{RESET}")
             for bi, bl in enumerate(box):
                 r_idx = top - 1 + bi
                 if 0 <= r_idx < len(frame_lines):
                     frame_lines[r_idx] = f"{BG_OUTER}{' ' * (left - 1)}{bl}{RESET}"
 
+        if self.show_help:
+            help_lines = [
+                f"{BOLD}{FG_HEADER}Navigation & Modes{RESET}",
+                "  <Tab>      Switch pane (CHAT <-> UI)      i / a     Enter INSERT chat mode",
+                "  j/k/h/l    Move focus / scroll            :         COMMAND (:skills :theme :open :export)",
+                "  gg / G     Jump top / bottom              /         SEARCH in pane (n / N next/prev)",
+                "  Ctrl-d/u   Half-page scroll               e         Expand OpenUI Lang + JSON inspector",
+                "  <CR>       Activate / drill down          <Space>   Toggle TodoList / Checkbox",
+                "  t          Toggle trace steps in chat     Bksp / u  Back in navigation stack",
+                "  r          Toggle raw OpenUI Lang         ? / q     Close overlay / Quit",
+            ]
+            _draw_overlay("viframe · Which-Key Help", help_lines, 82)
+        elif self.show_inspector:
+            insp = [f"{BOLD}{FG_HEADER}OpenUI Lang Source:{RESET}"]
+            for sl in (self.stream_parser.buffer or "(empty)").splitlines()[:12]:
+                insp.append(f"{FG_YELLOW}{sl}{RESET}")
+            if self.last_tool_data is not None:
+                insp.append("")
+                insp.append(f"{BOLD}{FG_HEADER}Tool / Skill Payload:{RESET}")
+                for jl in json.dumps(self.last_tool_data, indent=2)[:1200].splitlines()[:12]:
+                    insp.append(f"{FG_CYAN}{jl}{RESET}")
+            insp.append("")
+            insp.append(f"{FG_MUTED}Press q or <Esc> to collapse{RESET}")
+            _draw_overlay("Source & Data Inspector (e)", insp, 84)
+        elif self.select_target is not None:
+            opts = self.select_target.options or []
+            s_lines = []
+            for idx, opt in enumerate(opts):
+                sel = idx == self.select_idx
+                st = f"{BG_FOCUS}{BOLD}" if sel else f"{BG_DARK}{FG_TEXT}"
+                s_lines.append(f"{st}{('▸ ' if sel else '  ')}{opt['label']}{RESET}")
+            _draw_overlay(f"Select: {self.select_target.label}", s_lines, 48)
         elif self.active_modal is not None:
-            mw = min(panel_w - 8, 70 if self.active_modal.size == "lg" else 56)
+            mw = min(cols - 6, 68 if self.active_modal.size == "lg" else 54)
             mctx = RenderContext(
                 width=mw - 4,
                 state=self.state_store,
@@ -522,34 +705,36 @@ class OpenUIViApp:
             )
             m_inner = RenderedBlock()
             for ch in self.active_modal.children:
-                cb = render_node(ch, mctx, mw - 4)
-                m_inner.lines.extend(cb.lines)
-            mh = min(body_h, len(m_inner.lines) + 4)
-            top = max(body_screen_top, (rows - mh) // 2)
-            left = max(left_pad + 2, (cols - mw) // 2)
-            overlay_rect = (top, left, top + mh - 1, left + mw - 1)
-            m_lines = [f"{BG_DARK}{FG_ACCENT}╭─ {truncate_ansi(self.active_modal.title, mw - 6)} {'─' * max(0, mw - 5 - visible_len(self.active_modal.title))}╮{RESET}"]
-            for ml in m_inner.lines[: mh - 2]:
-                inner_ml = pad_ansi(truncate_ansi(ml, mw - 4), mw - 4).replace(RESET, RESET + BG_DARK)
-                m_lines.append(f"{BG_DARK}{FG_ACCENT}│{RESET}{BG_DARK} {inner_ml} {FG_ACCENT}│{RESET}")
-            m_lines.append(f"{BG_DARK}{FG_ACCENT}╰{'─' * (mw - 2)}╯{RESET}")
-            for bi, bl in enumerate(m_lines):
-                r_idx = top - 1 + bi
-                if 0 <= r_idx < len(frame_lines):
-                    frame_lines[r_idx] = f"{BG_OUTER}{' ' * (left - 1)}{bl}{RESET}"
+                m_inner.lines.extend(render_node(ch, mctx, mw - 4).lines)
+            _draw_overlay(self.active_modal.title, m_inner.lines, mw)
 
-        # Guardrail #1: Drop any Kitty/Sixel placement occluded by open modal/select overlay
         if overlay_rect is not None and placements:
-            ot, ol, ob, oright = overlay_rect
-            placements = [
-                p
-                for p in placements
-                if (p.screen_row + p.rows - 1 < ot)
-                or (p.screen_row > ob)
-                or (p.screen_col + p.cols - 1 < ol)
-                or (p.screen_col > oright)
-            ]
+            placements = []
 
+        # Bottom Vim status & input bar
+        if self.bottom_mode == "input":
+            bar = f" {BOLD}{FG_YELLOW}{self.bottom_label}: {RESET}{FG_TEXT}{self.bottom_buffer}█"
+            status_line = pad_ansi(truncate_ansi(bar, cols), cols)
+        elif self.vim_mode == "INSERT":
+            bar = f" {BG_PRIMARY}{BOLD} INSERT {RESET} {FG_ACCENT}> {RESET}{FG_TEXT}{self.chat_input}█  {FG_MUTED}(<CR> send · <Esc> normal){RESET}"
+            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols)}{RESET}"
+        elif self.vim_mode == "COMMAND":
+            bar = f" {BG_PRIMARY}{BOLD} COMMAND {RESET} {FG_YELLOW}:{self.command_buffer}█{RESET}"
+            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols)}{RESET}"
+        elif self.vim_mode == "SEARCH":
+            bar = f" {BG_PRIMARY}{BOLD} SEARCH {RESET} {FG_CYAN}/{self.search_query}█{RESET}"
+            status_line = f"{BG_SURFACE}{pad_ansi(truncate_ansi(bar, cols), cols)}{RESET}"
+        else:
+            mode_pill = f" {BG_PRIMARY}{BOLD} {self.vim_mode} {RESET}"
+            pane_pill = f" {FG_ACCENT}[{self.active_pane}]{RESET}"
+            toast = f"  {FG_GREEN}{self.toast_message}{RESET}" if self.toast_message else ""
+            hints = f"  {FG_MUTED}[i] Chat  [Tab] Pane  [CR] Open  [Space] Toggle  [e] Source  [:] Cmd  [?] Help  [q] Quit{RESET}"
+            pct = f" {FG_CYAN}{int(round((self.scroll_y / max(1, max_scroll)) * 100)) if max_scroll else 100}%{RESET} "
+            left_b = truncate_ansi(mode_pill + pane_pill + toast + hints, max(12, cols - visible_len(pct) - 1))
+            gap_b = max(1, cols - visible_len(left_b) - visible_len(pct))
+            status_line = f"{BG_SURFACE}{left_b}{' ' * gap_b}{pct}{RESET}"
+
+        frame_lines.append(status_line)
         self.screen.render_frame(frame_lines, placements=placements, force_full=(overlay_rect is not None))
 
     def _ensure_focus_visible(self) -> None:
@@ -557,11 +742,52 @@ class OpenUIViApp:
             return
         f = self.focusables[self.focus_idx]
         _, rows = self.screen.get_size()
-        body_h = max(4, rows - 4)
+        body_h = max(4, rows - 3)
         if f.doc_row < self.scroll_y:
             self.scroll_y = max(0, f.doc_row - 1)
         elif f.doc_row >= self.scroll_y + body_h:
             self.scroll_y = max(0, f.doc_row - body_h + 3)
+
+    def _run_command(self, raw_cmd: str) -> None:
+        cmd = raw_cmd.strip().lstrip(":")
+        if not cmd:
+            return
+        parts = cmd.split(None, 1)
+        head = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if head in ("q", "quit", "exit"):
+            self.running = False
+        elif head == "help":
+            self.show_help = True
+        elif head == "skills":
+            skills = self.skill_registry.list_skills()
+            rows_json = json.dumps(
+                [{"name": s.name, "desc": s.description, "triggers": ", ".join(s.triggers[:4])} for s in skills]
+            )
+            prog = f"""root = Card([hdr, tbl])
+hdr = CardHeader("Auto-Discovered Skills ({len(skills)})", "Add any .py file in openui_vi/skills/ to register a new skill")
+sk = {rows_json}
+tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Description", sk.desc)])"""
+            self._start_new_stream("Skills Registry", push_stack=True)
+            self.stream_parser.push(prog, is_final=True)
+            self.is_streaming = False
+            self.status_text = f"{len(skills)} skills loaded"
+        elif head == "theme":
+            self.theme_name = "ansi256" if (arg == "256" or self.theme_name == "midnight") else "midnight"
+            self.toast_message = f"Theme: {self.theme_name}"
+        elif head == "open" and arg:
+            self.launch_prompt(arg if arg.startswith("http") else f"https://{arg}", push_stack=True)
+        elif head == "export":
+            out_path = Path(arg or "viframe-export.oui")
+            out_path.write_text(self.stream_parser.buffer or "", encoding="utf-8")
+            self.toast_message = f"Exported to {out_path}"
+        elif head == "demo":
+            self.demo_mode = arg if arg in ("ops", "anime", "math") else "ops"
+            register_demo_images(self.image_manager)
+            self._launch_demo_for_prompt(self.demo_mode, push_stack=True)
+        else:
+            self.toast_message = f"Unknown command: :{cmd}"
 
     def _execute_action(self, foc: Focusable) -> None:
         act = foc.action
@@ -593,7 +819,7 @@ class OpenUIViApp:
                     if self.demo_mode:
                         self._launch_demo_for_prompt(query, push_stack=True)
                     else:
-                        self.launch_prompt(f"Show detailed interactive dashboard for {title} (query={query}, id={item_id}). Fetch full details with tools first.", push_stack=True)
+                        self.launch_prompt(f"Show full details for {title} (id={item_id})", push_stack=True)
                     return
             elif st.type == "ToAssistant":
                 if foc.form_name and foc.form_name in self.form_state:
@@ -677,37 +903,29 @@ class OpenUIViApp:
     def _handle_key(self, key: str) -> None:
         self.toast_message = None
 
-        # 1. Bottom inline text entry (`/` refinement bar or `Input` field)
-        if self.bottom_mode is not None:
-            if key in ("ESC", "CTRL_C"):
+        if key == "CTRL_C":
+            self.running = False
+            return
+
+        # 1. Inline Input Field Editing
+        if self.bottom_mode == "input":
+            if key == "ESC":
                 self.bottom_mode = None
                 self.bottom_target = None
             elif key == "CR":
                 val = self.bottom_buffer
-                mode = self.bottom_mode
                 target = self.bottom_target
                 self.bottom_mode = None
                 self.bottom_target = None
-                if mode == "prompt":
-                    if val.strip():
-                        self.launch_prompt(val.strip(), edit_mode=True, push_stack=False)
-                elif mode == "input" and target is not None:
+                if target is not None:
                     if target.binding_var:
                         self.state_store[target.binding_var] = val
                     elif target.state_key:
                         self.state_store[target.state_key] = val
                     if target.form_name:
-                        self.form_state.setdefault(target.form_name, {})[target.name] = {
-                            "value": val,
-                            "componentType": "input",
-                            "rules": target.rules,
-                        }
+                        self.form_state.setdefault(target.form_name, {})[target.name] = {"value": val, "componentType": "input", "rules": target.rules}
                     else:
-                        self.page_fields[target.name] = {
-                            "value": val,
-                            "componentType": "input",
-                            "rules": target.rules,
-                        }
+                        self.page_fields[target.name] = {"value": val, "componentType": "input", "rules": target.rules}
             elif key == "BS":
                 self.bottom_buffer = self.bottom_buffer[:-1]
             elif len(key) == 1 and key.isprintable():
@@ -715,10 +933,64 @@ class OpenUIViApp:
             self.need_redraw = True
             return
 
-        # 2. Select picker overlay
+        # 2. Vim INSERT / COMMAND / SEARCH Modes
+        if self.vim_mode == "INSERT":
+            if key == "ESC":
+                self.vim_mode = "NORMAL"
+            elif key == "CR":
+                txt = self.chat_input.strip()
+                self.chat_input = ""
+                self.vim_mode = "NORMAL"
+                if txt:
+                    self.launch_prompt(txt, edit_mode=False, push_stack=False)
+            elif key == "BS":
+                self.chat_input = self.chat_input[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.chat_input += key
+            self.need_redraw = True
+            return
+
+        if self.vim_mode == "COMMAND":
+            if key == "ESC":
+                self.vim_mode = "NORMAL"
+                self.command_buffer = ""
+            elif key == "CR":
+                cmd = self.command_buffer
+                self.command_buffer = ""
+                self.vim_mode = "NORMAL"
+                self._run_command(cmd)
+            elif key == "BS":
+                self.command_buffer = self.command_buffer[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.command_buffer += key
+            self.need_redraw = True
+            return
+
+        if self.vim_mode == "SEARCH":
+            if key == "ESC":
+                self.vim_mode = "NORMAL"
+                self.search_query = ""
+            elif key == "CR":
+                self.vim_mode = "NORMAL"
+            elif key == "BS":
+                self.search_query = self.search_query[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.search_query += key
+            self.need_redraw = True
+            return
+
+        # 3. Overlays (Help / Inspector / Select / Modal)
+        if self.show_help and key in ("ESC", "q", "?"):
+            self.show_help = False
+            self.need_redraw = True
+            return
+        if self.show_inspector and key in ("ESC", "q", "e"):
+            self.show_inspector = False
+            self.need_redraw = True
+            return
         if self.select_target is not None:
             opts = self.select_target.options or []
-            if key in ("ESC", "q", "CTRL_C"):
+            if key in ("ESC", "q"):
                 self.select_target = None
             elif key in ("j", "DOWN", "TAB"):
                 self.select_idx = (self.select_idx + 1) % max(1, len(opts))
@@ -736,42 +1008,73 @@ class OpenUIViApp:
                 self.select_target = None
             self.need_redraw = True
             return
-
-        # 3. Modal close on Esc/q
         if self.active_modal is not None and key in ("ESC", "q"):
             if self.active_modal.binding_var:
                 self.state_store[self.active_modal.binding_var] = False
             self.need_redraw = True
             return
 
-        # 4. Global Vim motions & actions
-        if key in ("q", "CTRL_C"):
+        # 4. Global NORMAL Mode Vim Bindings
+        if key == "q":
             self.running = False
             return
         if key == "ESC":
             if self.raw_mode:
                 self.raw_mode = False
-                self.need_redraw = True
+            elif self.search_query:
+                self.search_query = ""
             else:
                 self.running = False
+            self.need_redraw = True
             return
-        if key in ("BS", "u"):
-            self._pop_history()
+        if key == "TAB":
+            self.active_pane = "CHAT" if self.active_pane == "UI" else "UI"
+            self.need_redraw = True
+            return
+        if key in ("i", "a"):
+            self.vim_mode = "INSERT"
+            self.active_pane = "CHAT"
+            self.need_redraw = True
+            return
+        if key == ":":
+            self.vim_mode = "COMMAND"
+            self.command_buffer = ""
+            self.need_redraw = True
+            return
+        if key == "/":
+            self.vim_mode = "SEARCH"
+            self.search_query = ""
+            self.need_redraw = True
+            return
+        if key == "?":
+            self.show_help = not self.show_help
+            self.need_redraw = True
+            return
+        if key == "e":
+            self.show_inspector = not self.show_inspector
+            self.need_redraw = True
             return
         if key == "r":
             self.raw_mode = not self.raw_mode
             self.need_redraw = True
             return
-        if key == "/":
-            self.bottom_mode = "prompt"
-            self.bottom_buffer = ""
+        if key == "t":
+            for ent in self.chat_log:
+                if ent.traces:
+                    ent.trace_collapsed = not ent.trace_collapsed
             self.need_redraw = True
+            return
+        if key in ("BS", "u"):
+            self._pop_history()
             return
 
         if key == "g":
             if self._last_g:
-                self.scroll_y = 0
-                self.focus_idx = 0
+                if self.active_pane == "CHAT":
+                    self.chat_scroll_y = 0
+                else:
+                    self.scroll_y = 0
+                    self.focus_idx = 0
                 self._last_g = False
             else:
                 self._last_g = True
@@ -780,34 +1083,41 @@ class OpenUIViApp:
         self._last_g = False
 
         if key in ("G", "END"):
-            self.scroll_y = 10**6
-            if self.focusables:
-                self.focus_idx = len(self.focusables) - 1
-            self.need_redraw = True
-            return
-        if key == "HOME":
-            self.scroll_y = 0
-            self.focus_idx = 0
+            if self.active_pane == "CHAT":
+                self.chat_scroll_y = 10**6
+            else:
+                self.scroll_y = 10**6
+                if self.focusables:
+                    self.focus_idx = len(self.focusables) - 1
             self.need_redraw = True
             return
         if key in ("CTRL_D", "PGDN"):
             _, rows = self.screen.get_size()
-            self.scroll_y += max(4, (rows - 4) // 2)
+            delta = max(4, (rows - 3) // 2)
+            if self.active_pane == "CHAT":
+                self.chat_scroll_y += delta
+            else:
+                self.scroll_y += delta
             self.need_redraw = True
             return
         if key in ("CTRL_U", "PGUP"):
             _, rows = self.screen.get_size()
-            self.scroll_y = max(0, self.scroll_y - max(4, (rows - 4) // 2))
+            delta = max(4, (rows - 3) // 2)
+            if self.active_pane == "CHAT":
+                self.chat_scroll_y = max(0, self.chat_scroll_y - delta)
+            else:
+                self.scroll_y = max(0, self.scroll_y - delta)
             self.need_redraw = True
             return
 
-        if key in ("TAB", "j", "DOWN", "l", "RIGHT"):
-            if key in ("l", "RIGHT") and self.focusables and self.focusables[self.focus_idx].kind == "slider":
+        if key in ("j", "DOWN", "l", "RIGHT", "w"):
+            if self.active_pane == "CHAT":
+                self.chat_scroll_y += 1
+            elif key in ("l", "RIGHT") and self.focusables and self.focusables[self.focus_idx].kind == "slider":
                 f = self.focusables[self.focus_idx]
                 cur = float(f.value[0]) if isinstance(f.value, list) else float(f.value or f.min_val)
-                nxt = min(f.max_val, cur + f.step)
                 if f.binding_var:
-                    self.state_store[f.binding_var] = [nxt]
+                    self.state_store[f.binding_var] = [min(f.max_val, cur + f.step)]
             elif self.focusables:
                 self.focus_idx = (self.focus_idx + 1) % len(self.focusables)
                 self._ensure_focus_visible()
@@ -816,13 +1126,14 @@ class OpenUIViApp:
             self.need_redraw = True
             return
 
-        if key in ("SHIFT_TAB", "k", "UP", "h", "LEFT"):
-            if key in ("h", "LEFT") and self.focusables and self.focusables[self.focus_idx].kind == "slider":
+        if key in ("SHIFT_TAB", "k", "UP", "h", "LEFT", "b"):
+            if self.active_pane == "CHAT":
+                self.chat_scroll_y = max(0, self.chat_scroll_y - 1)
+            elif key in ("h", "LEFT") and self.focusables and self.focusables[self.focus_idx].kind == "slider":
                 f = self.focusables[self.focus_idx]
                 cur = float(f.value[0]) if isinstance(f.value, list) else float(f.value or f.min_val)
-                nxt = max(f.min_val, cur - f.step)
                 if f.binding_var:
-                    self.state_store[f.binding_var] = [nxt]
+                    self.state_store[f.binding_var] = [max(f.min_val, cur - f.step)]
             elif self.focusables:
                 self.focus_idx = (self.focus_idx - 1) % len(self.focusables)
                 self._ensure_focus_visible()
@@ -832,7 +1143,10 @@ class OpenUIViApp:
             return
 
         if key in ("CR", " "):
-            self._activate_focused()
+            if self.active_pane == "UI":
+                self._activate_focused()
+            else:
+                self.vim_mode = "INSERT"
             self.need_redraw = True
             return
 

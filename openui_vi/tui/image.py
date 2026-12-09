@@ -7,6 +7,7 @@ import base64
 import hashlib
 import io
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -16,6 +17,7 @@ from PIL import Image, ImageOps
 from ..config import CACHE_DIR
 
 PANEL_BG_RGB = (22, 23, 29)
+_DECODE_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="viframe-img")
 
 
 @dataclass
@@ -302,8 +304,13 @@ class ImageManager:
             if proc.returncode != 0 or not raw:
                 raise RuntimeError(f"curl exited {proc.returncode}")
             cache_path.write_bytes(raw)
-            with Image.open(io.BytesIO(raw)) as im:
-                self._images[url] = im.copy()
+            loop = asyncio.get_running_loop()
+
+            def _decode_bytes(data: bytes) -> Image.Image:
+                with Image.open(io.BytesIO(data)) as im:
+                    return im.copy()
+
+            self._images[url] = await loop.run_in_executor(_DECODE_POOL, _decode_bytes, raw)
         except Exception:
             self._failed.add(url)
         finally:

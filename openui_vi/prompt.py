@@ -47,9 +47,12 @@ def build_system_prompt(edit_mode: bool = False) -> str:
 - `VisualCardBlock(items: VisualCardItem[], layout?, responsive?, action?)` — `VisualCardItem(id, image: Image, body: BoldText, tag?: Tag)`
 - `FollowUpBlock(items: FollowUpItem[])` — `FollowUpItem(text: string, action?)`
 
-### Charts (Braille & Block Terminal Viz)
+### Charts & Diagrams (Braille & Block Terminal Viz)
 - `LineChart(labels: string[], series: Series[])` / `AreaChart(labels, series)` / `BarChart(labels, series)` / `HorizontalBarChart(labels, series)` / `Series(category: string, values: number[])`
+- `CandlestickChart(labels: string[], candles: { o, h, l, c }[])` — OHLC market candlesticks
 - `PieChart(labels: string[], values: number[])` / `ScatterChart(series: ScatterSeries[])` — `ScatterSeries(name, Point[])`
+- `Flow(edges: [from, to, label?][], nodes?: [id, label][], direction?: "LR" | "TB")` — Box-drawing architecture / flow diagrams
+- `TodoList(items: TodoItem[])` — `TodoItem(text: string, done?: boolean)` interactive checklist toggled with `<Space>`
 
 ### Interactive Controls
 - `Button(label: string, action?, variant?: "primary"|"secondary", type?: "normal"|"destructive")` / `Buttons(buttons: Button[], direction?: "row"|"column")`

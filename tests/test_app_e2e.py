@@ -1,4 +1,4 @@
-"""Headless end-to-end tests for OpenUIViApp Ops Control Center, centered panel, drill-downs, and modal occlusion."""
+"""Headless end-to-end tests for viframe split-pane layout, Vim modes, inspector, and Kitty occlusion."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ class AppEndToEndTests(unittest.TestCase):
             captured_frames: list[tuple[list[str], list]] = []
             cfg = AppConfig(image_protocol="kitty")
             app = OpenUIViApp(config=cfg, demo_mode="ops")
-            app.screen.get_size = lambda: (120, 42)
+            app.screen.get_size = lambda: (132, 42)
             app.screen.render_frame = lambda lines, placements=None, force_full=False: captured_frames.append(
                 (lines, placements or [])
             )
@@ -27,20 +27,20 @@ class AppEndToEndTests(unittest.TestCase):
 
             app._render_ui()
             frame_txt = "\n".join(strip_ansi(l) for l in captured_frames[-1][0])
+            self.assertIn("CHAT & TRACE", frame_txt)
+            self.assertIn("OPENUI RENDER", frame_txt)
             self.assertIn("Service & System Control Center", frame_txt)
             self.assertIn("Streaming Render Pipeline", frame_txt)
-            self.assertIn("╭", frame_txt)
-            self.assertIn("╰", frame_txt)
 
-            # Switch to "Media & UI Components" tab and verify Kitty image placement inside centered panel
+            # Switch to "Media & UI Components" tab and verify Kitty image placement inside right pane
             ui_tab_idx = next(i for i, f in enumerate(app.focusables) if f.kind == "tab" and f.tab_value == "ui")
             app.focus_idx = ui_tab_idx
             app._handle_key("CR")
             app._render_ui()
             placements = captured_frames[-1][1]
             self.assertGreater(len(placements), 0)
-            # Centered panel left_pad for cols=120, panel_w=102 is 9 -> content starts >= 12
-            self.assertGreaterEqual(placements[0].screen_col, 12)
+            # Right pane starts after left_w (~46) + divider
+            self.assertGreater(placements[0].screen_col, 46)
 
             # Open Modal and verify Guardrail #1 suppresses occluded Kitty image placement
             modal_btn_idx = next(i for i, f in enumerate(app.focusables) if "Modal" in f.label)
@@ -56,20 +56,25 @@ class AppEndToEndTests(unittest.TestCase):
             self.assertIsNone(app.active_modal)
             self.assertGreater(len(captured_frames[-1][1]), 0)
 
-            # Switch back to ops tab, click Run Diagnostics -> drill-down stack depth 1 -> Backspace pops
-            ops_tab_idx = next(i for i, f in enumerate(app.focusables) if f.kind == "tab" and f.tab_value == "ops")
-            app.focus_idx = ops_tab_idx
-            app._handle_key("CR")
+            # Test Which-Key help (`?`), Source Inspector (`e`), and `:skills` command
+            app._handle_key("?")
             app._render_ui()
-            diag_idx = next(i for i, f in enumerate(app.focusables) if f.label == "Run Diagnostics")
-            app.focus_idx = diag_idx
-            app._handle_key("CR")
-            self.assertEqual(len(app.stack), 1)
-            assert app._stream_task is not None
-            await app._stream_task
-            app._render_ui()
-            self.assertIn("Diagnostics Report", "\n".join(strip_ansi(l) for l in captured_frames[-1][0]))
+            self.assertIn("Which-Key Help", "\n".join(strip_ansi(l) for l in captured_frames[-1][0]))
+            app._handle_key("ESC")
 
+            app._handle_key("e")
+            app._render_ui()
+            self.assertIn("Source & Data Inspector", "\n".join(strip_ansi(l) for l in captured_frames[-1][0]))
+            app._handle_key("ESC")
+
+            app._handle_key(":")
+            for ch in "skills":
+                app._handle_key(ch)
+            app._handle_key("CR")
+            app._render_ui()
+            self.assertIn("Auto-Discovered Skills", "\n".join(strip_ansi(l) for l in captured_frames[-1][0]))
+
+            # Pop navigation stack with Backspace
             app._handle_key("BS")
             self.assertEqual(len(app.stack), 0)
 

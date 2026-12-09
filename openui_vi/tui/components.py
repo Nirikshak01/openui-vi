@@ -39,11 +39,13 @@ from .ansi import (
 from .charts import (
     render_1d_chart,
     render_bar_chart,
+    render_candlestick_chart,
     render_horizontal_bar_chart,
     render_line_or_area_chart,
     render_radar_chart,
     render_scatter_chart,
 )
+from .diagrams import render_flow_diagram
 from .image import ImageManager
 from .markdown import format_unicode_math, highlight_code_line, render_markdown
 
@@ -949,6 +951,60 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
             for lbl, val in zip(a0, a1):
                 slices.append((str(lbl), float(val) if isinstance(val, (int, float)) else 0.0))
         return RenderedBlock(lines=render_1d_chart(slices, w))
+
+    if t in ("Flow", "Diagram"):
+        return RenderedBlock(lines=render_flow_diagram(node.ordered_args, w))
+
+    if t == "CandlestickChart":
+        labels = _arg(node, 0, "labels", [])
+        candles = _arg(node, 1, "candles", [])
+        return RenderedBlock(lines=render_candlestick_chart(labels if isinstance(labels, list) else [], candles if isinstance(candles, list) else [], w))
+
+    if t == "TodoList":
+        items = _arg(node, 0, "items", [])
+        if not isinstance(items, list):
+            return RenderedBlock()
+        tid = ctx.next_id("todo")
+        blks = []
+        for idx, it in enumerate(items):
+            if isinstance(it, ElementNode) and it.type_name == "TodoItem":
+                lbl = str(_arg(it, 0, "text", _arg(it, 0, "label", "")))
+                def_done = _arg(it, 1, "done", False) is True
+                skey = f"__todo_{node.statement_id or tid}_{idx}"
+                done = ctx.state.get(skey, def_done) is True
+            elif isinstance(it, dict):
+                lbl = str(it.get("text") or it.get("label") or "")
+                skey = f"__todo_{node.statement_id or tid}_{idx}"
+                done = ctx.state.get(skey, bool(it.get("done"))) is True
+            else:
+                lbl = str(it)
+                skey = f"__todo_{node.statement_id or tid}_{idx}"
+                done = ctx.state.get(skey, False) is True
+            fid = f"{tid}_{idx}"
+            focused = ctx.is_focused(fid)
+            box = "[✓]" if done else "[ ]"
+            bst = f"{BG_FOCUS}{BOLD}" if focused else (FG_GREEN if done else FG_CYAN)
+            tst = f"{DIM}{FG_MUTED}" if done else FG_TEXT
+            blks.append(
+                RenderedBlock(
+                    lines=[f"{bst}{box}{RESET} {tst}{truncate_ansi(lbl, max(8, w - 5))}{RESET}"],
+                    focusables=[
+                        Focusable(
+                            id=fid,
+                            kind="checkbox",
+                            label=lbl,
+                            name=skey,
+                            state_key=skey,
+                            binding_var=skey,
+                            checked=done,
+                            doc_row=0,
+                            doc_col=0,
+                            width=visible_len(box) + 1 + visible_len(lbl),
+                        )
+                    ],
+                )
+            )
+        return _compose_vertical(blks, gap_lines=0)
 
     if t == "ScatterChart":
         raw_ser = _arg(node, 0, "series", [])
