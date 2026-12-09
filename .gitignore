@@ -3,9 +3,6 @@
 .env.*
 !.env.example
 
-# Raw unedited screen recording (trimmed assets live in assets/)
-peview.mp4
-
 # Python artifacts
 __pycache__/
 *.py[cod]
