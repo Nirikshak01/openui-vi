@@ -10,7 +10,7 @@ Built for **Burn The Chat (OpenUI Buildathon)** — **Renderer Track**
 
 [![OpenUI Lang 1.0](https://img.shields.io/badge/OpenUI%20Lang-1.0%20Conformant-60a5fa?style=flat-square)](https://www.openui.com)
 [![Spec Fixtures](https://img.shields.io/badge/Spec%20Fixtures-59%2F59%20Passing-4ade80?style=flat-square)](#verification)
-[![Test Suite](https://img.shields.io/badge/Tests-34%2F34%20Passing-4ade80?style=flat-square)](#verification)
+[![Test Suite](https://img.shields.io/badge/Tests-35%2F35%20Passing-4ade80?style=flat-square)](#verification)
 [![License: MIT](https://img.shields.io/badge/License-MIT-e4e4ea?style=flat-square)](./LICENSE)
 
 <br />
@@ -130,3 +130,10 @@ It is auto-discovered at startup and immediately available to natural-language r
 python3 demo_split.py
 python3 -m unittest discover -s tests -t . -v
 ```
+
+---
+
+## Experimental: Neovim Lua Frontend (`nvim/viframe.nvim`)
+
+> **Experimental:** `viframe` is primarily a standalone Python terminal OS. An optional thin Neovim (>= 0.10) Lua frontend lives in `nvim/viframe.nvim/` — it spawns `viframe --json-lines` via `vim.system()`, reads JSON-line render frames, and displays them in a floating window with extmarks (`:Viframe [prompt]`).
+

@@ -7,6 +7,7 @@ import asyncio
 import sys
 
 from .config import DEFAULT_MODEL, AppConfig
+from .nvim_bridge import run_json_lines
 from .tui.app import OpenUIViApp
 
 
@@ -35,6 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Terminal image protocol override (default: auto)",
     )
+    p.add_argument(
+        "--json-lines",
+        action="store_true",
+        help="Experimental JSON-lines stdio mode for viframe.nvim",
+    )
     return p
 
 
@@ -44,6 +50,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not prompt_text and not args.demo:
         prompt_text = ""
+
+    if args.json_lines:
+        return asyncio.run(run_json_lines())
 
     cfg = AppConfig(model=args.model, image_protocol=args.image_protocol)
     app = OpenUIViApp(config=cfg, demo_mode=args.demo)
