@@ -63,6 +63,7 @@ async def stream_gateway_with_tools(
         }
 
         tmp_path: str | None = None
+        cfg_path: str | None = None
         proc: asyncio.subprocess.Process | None = None
         content_chunks: list[str] = []
         raw_non_sse: list[str] = []
@@ -74,16 +75,28 @@ async def stream_gateway_with_tools(
             with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
                 json.dump(payload, tf, ensure_ascii=False)
                 tmp_path = tf.name
+            with tempfile.NamedTemporaryFile("w", suffix=".curl", encoding="utf-8", delete=False) as cf:
+                os.chmod(cf.name, 0o600)
+                cf.write(f'header = "Authorization: Bearer {api_key}"\n')
+                cfg_path = cf.name
 
             proc = await asyncio.create_subprocess_exec(
                 "curl",
                 "-sS",
                 "-N",
                 "--no-buffer",
+                "--proto",
+                "=http,https",
+                "--proto-redir",
+                "=http,https",
+                "--max-redirs",
+                "5",
                 "--connect-timeout",
                 "15",
                 "-m",
                 "90",
+                "-K",
+                cfg_path,
                 "-X",
                 "POST",
                 url,
@@ -91,8 +104,6 @@ async def stream_gateway_with_tools(
                 "Content-Type: application/json",
                 "-H",
                 "Accept: text/event-stream",
-                "-H",
-                f"Authorization: Bearer {api_key}",
                 "--data-binary",
                 f"@{tmp_path}",
                 stdout=asyncio.subprocess.PIPE,
@@ -163,11 +174,12 @@ async def stream_gateway_with_tools(
             on_error(f"Gateway request failed: {exc}")
             return
         finally:
-            if tmp_path:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
+            for p in (tmp_path, cfg_path):
+                if p:
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
 
         if sse_error:
             on_error(sse_error)

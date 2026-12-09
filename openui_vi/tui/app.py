@@ -1055,6 +1055,15 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
             self.running = False
             return
 
+        if key in ("SCROLL_UP", "SCROLL_DOWN"):
+            step = -3 if key == "SCROLL_UP" else 3
+            if self.active_pane == "CHAT" and len(self.chat_log) > 2:
+                self.chat_scroll_y = max(0, self.chat_scroll_y + step)
+            else:
+                self.scroll_y = max(0, self.scroll_y + step)
+            self.need_redraw = True
+            return
+
         # 1. Inline Input Field Editing
         if self.bottom_mode == "input":
             if key == "ESC":
@@ -1339,11 +1348,11 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
                 if self.need_redraw:
                     self._render_ui()
                     self.need_redraw = False
-                key = self.screen.read_key_nonblocking(timeout=0.03)
+                key = self.screen.read_key_nonblocking(timeout=0.03 if self.is_streaming else 0.15)
                 if key is not None:
                     self._handle_key(key)
                 else:
-                    await asyncio.sleep(0.015)
+                    await asyncio.sleep(0)
         finally:
             self._cancel_stream()
             self.screen.exit()

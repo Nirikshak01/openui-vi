@@ -13,7 +13,7 @@ from .tui.app import OpenUIViApp
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="openui-vi",
+        prog="viframe",
         description="Zero-browser, Vim-native terminal OS for OpenUI Lang 1.0",
     )
     p.add_argument(

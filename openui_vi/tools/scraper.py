@@ -22,12 +22,23 @@ def _clean_text(s: str | None, limit: int = 800) -> str:
 
 
 async def _curl_get_text(url: str, params: dict[str, Any] | None = None) -> str:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported URL scheme: {parsed.scheme}")
     if params:
         qs = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         url = f"{url}?{qs}" if qs else url
     proc = await asyncio.create_subprocess_exec(
         "curl",
         "-fsSL",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--max-redirs",
+        "5",
+        "--max-filesize",
+        "2097152",
         "--connect-timeout",
         "8",
         "-m",

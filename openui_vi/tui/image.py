@@ -200,7 +200,11 @@ class ImageManager:
         on_loaded: Callable[[str], None] | None = None,
     ) -> None:
         self.cache_dir = cache_dir
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(self.cache_dir, 0o700)
+        except OSError:
+            pass
         self.protocol = detect_protocol(protocol)
         self.on_loaded = on_loaded
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import urllib.parse
 from typing import Any
 
 
@@ -43,9 +44,20 @@ async def http_get_text(
     retries: int = 1,
 ) -> str:
     """Async HTTP GET using curl with timeout and retry."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported URL scheme: {parsed.scheme}")
     cmd = [
         "curl",
         "-fsSL",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--max-redirs",
+        "5",
+        "--max-filesize",
+        "2097152",
         "--connect-timeout",
         str(max(2, int(timeout // 2))),
         "-m",
