@@ -221,7 +221,8 @@ def render_bar_chart(
     y_lbl_w = max(len(_fmt_num(vmax)), 4)
     avail = max(12, width - y_lbl_w - 3)
     group_w = max(2, avail // max(1, n_cats))
-    bar_w = max(1, min(3, (group_w - 1) // max(1, n_ser)))
+    max_bw = 8 if n_ser == 1 else 5
+    bar_w = max(1, min(max_bw, max(1, (group_w - max(2, group_w // 4)) // max(1, n_ser))))
 
     rows_out: list[str] = []
     for row in range(height, 0, -1):

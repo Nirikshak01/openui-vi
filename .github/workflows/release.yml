@@ -1,0 +1,45 @@
+name: Release openui-vi
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -q
+
+      - name: Build wheel and sdist
+        run: |
+          python3 -m pip install --upgrade pip build
+          python3 -m build
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+            scripts/install.sh
+          body: |
+            ## Install / Upgrade (`curl | sh`)
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/Nirikshak01/openui-vi/${{ github.ref_name }}/scripts/install.sh | sh
+            ```
+            Or with a custom version:
+            ```bash
+            OPENUI_VI_VERSION=${{ github.ref_name }} curl -fsSL https://raw.githubusercontent.com/Nirikshak01/openui-vi/main/scripts/install.sh | sh
+            ```

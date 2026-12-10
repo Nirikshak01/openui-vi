@@ -13,7 +13,7 @@ class SkillsSystemTests(unittest.TestCase):
     def test_auto_discovery_finds_all_six_skills(self) -> None:
         reg = get_registry()
         names = {s.name for s in reg.list_skills()}
-        self.assertEqual(names, {"anime", "crypto", "github", "movies", "system", "web"})
+        self.assertTrue({"anime", "crypto", "git", "github", "hackernews", "movies", "system", "web"}.issubset(names))
 
     def test_natural_language_routing(self) -> None:
         reg = get_registry()

@@ -44,14 +44,21 @@ class WebSkill(Skill):
 
         title = str(data.get("title") or data.get("url") or "Webpage")
         url = str(data.get("url") or "")
+        desc = str(data.get("description") or "")
+        headings = [str(h) for h in (data.get("headings") or [])[:5]]
         text = str(data.get("text") or "")
         imgs = [{"src": u, "alt": title} for u in (data.get("images") or [])[:4]]
+
+        summary_md = (f"> {desc}\n\n" if desc else "")
+        if headings:
+            summary_md += "**Sections:** " + " · ".join(headings) + "\n\n"
+        summary_md += text
 
         gallery_stmt = f"gal = ImageGallery({json.dumps(imgs)})" if imgs else 'gal = TextContent("No images extracted.", "small")'
         return f"""root = Card([hdr, actions, div1, body, div2, gal])
 hdr = CardHeader({json.dumps(title)}, {json.dumps(url)})
 actions = Buttons([Button("Open in Browser", @OpenUrl({json.dumps(url)}), "secondary"), Button("Copy URL", @CopyToClipboard({json.dumps(url)}), "secondary")], "row")
 div1 = Divider("Readable Summary")
-body = MarkDownRenderer({json.dumps(text)})
+body = MarkDownRenderer({json.dumps(summary_md)})
 div2 = Divider("Extracted Images")
 {gallery_stmt}"""

@@ -57,6 +57,23 @@ Chat interfaces lock AI answers inside scrolling walls of text. **`viframe`** is
 
 ## Quickstart
 
+### One-Line Install (`curl | sh`)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nirikshak01/openui-vi/main/scripts/install.sh | sh
+viframe
+```
+
+First run guides you through **Profile Name**, **API Key**, **Base URL**, **Model**, **Theme** (`tokyo-night`, `midnight`, `catppuccin`, `gruvbox`, `nord`), and **Border Style** (`rounded` / `sharp`). You can also configure anytime via `viframe --setup` or `export` variables:
+
+```bash
+export OPENUI_API_KEY="..."        # or THESYS_API_KEY / OPENAI_API_KEY
+export OPENUI_BASE_URL="https://api.thesys.dev/v1"
+export OPENUI_MODEL="google/gemini-3.6-flash-free"
+```
+
+### From Source
+
 ```bash
 git clone https://github.com/Nirikshak01/openui-vi.git
 cd openui-vi

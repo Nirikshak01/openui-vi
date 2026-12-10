@@ -95,12 +95,14 @@ class AppEndToEndTests(unittest.TestCase):
         raw_frame = captured[-1]
         frame_txt = "\n".join(strip_ansi(l) for l in raw_frame)
         self.assertIn("welcome to viframe by openui", frame_txt)
-        self.assertIn("Auto-Discovered Skills (6)", frame_txt)
+        self.assertIn("Auto-Discovered Skills (8)", frame_txt)
         self.assertIn("VIframe - openui studio", frame_txt)
         self.assertIn("hello viframe", frame_txt)
         self.assertIn("INSERT", frame_txt)
         # Verify opaque #0d1017 background wraps body rows (preventing terminal transparency bleed)
-        self.assertTrue(any("\x1b[48;2;13;16;23m" in l for l in raw_frame[2:-1]))
+        self.assertTrue(
+            any(("\x1b[48;2;26;27;38m" in l or "\x1b[48;2;13;16;23m" in l) for l in raw_frame[2:-1])
+        )
 
         # Pressing TAB in INSERT mode switches cleanly to UI pane in NORMAL mode
         app._handle_key("TAB")

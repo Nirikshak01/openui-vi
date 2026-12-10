@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import re
+import sys
 import unicodedata
+
+from .themes import BORDER_SETS, TEXT_STYLES, THEMES, BorderSet, TextStyle
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b_G.*?\x1b\\|\x1bP.*?\x1b\\")
 
@@ -14,39 +17,78 @@ ITALIC = "\x1b[3m"
 UNDERLINE = "\x1b[4m"
 REVERSE = "\x1b[7m"
 
-# Sleek dark-minimalist palette inspired by clean monochrome Neovim floats
-FG_TEXT = "\x1b[38;2;228;228;234m"
-FG_MUTED = "\x1b[38;2;130;136;152m"
-FG_SUBTITLE = "\x1b[38;2;180;186;200m"
-FG_HEADER = "\x1b[38;2;244;244;248m"
-FG_ACCENT = "\x1b[38;2;147;197;253m"
-FG_CYAN = "\x1b[38;2;147;197;253m"
-FG_GREEN = "\x1b[38;2;134;239;172m"
-FG_YELLOW = "\x1b[38;2;253;224;138m"
-FG_RED = "\x1b[38;2;252;165;165m"
-FG_ORANGE = "\x1b[38;2;253;186;116m"
-FG_BORDER = "\x1b[38;2;82;86;102m"
-FG_CARD_BORDER = "\x1b[38;2;110;116;136m"
+# Default to Tokyo Night palette; dynamically switched via apply_theme()
+CURRENT_THEME = "tokyo-night"
+CURRENT_BORDER_STYLE = "rounded"
+CURRENT_TEXT_STYLE = "crisp"
 
-BG_OUTER = "\x1b[48;2;13;16;23m"
-BG_DARK = "\x1b[48;2;13;16;23m"
-BG_SURFACE = "\x1b[48;2;20;24;34m"
-BG_PRIMARY = "\x1b[48;2;228;228;234m\x1b[38;2;18;19;24m"
-BG_FOCUS = "\x1b[48;2;228;228;234m\x1b[38;2;18;19;24m"
-BG_DANGER = "\x1b[48;2;127;29;29m\x1b[38;2;254;226;226m"
-BG_SUCCESS = "\x1b[48;2;24;54;38m\x1b[38;2;134;239;172m"
-BG_WARN = "\x1b[48;2;66;48;20m\x1b[38;2;253;224;138m"
-BG_INFO = "\x1b[48;2;28;44;68m\x1b[38;2;147;197;253m"
-BG_NEUTRAL = "\x1b[48;2;42;45;56m\x1b[38;2;203;213;225m"
+FG_TEXT = str(THEMES["tokyo-night"]["FG_TEXT"])
+FG_MUTED = str(THEMES["tokyo-night"]["FG_MUTED"])
+FG_SUBTITLE = str(THEMES["tokyo-night"]["FG_SUBTITLE"])
+FG_HEADER = str(THEMES["tokyo-night"]["FG_HEADER"])
+FG_ACCENT = str(THEMES["tokyo-night"]["FG_ACCENT"])
+FG_CYAN = str(THEMES["tokyo-night"]["FG_CYAN"])
+FG_GREEN = str(THEMES["tokyo-night"]["FG_GREEN"])
+FG_YELLOW = str(THEMES["tokyo-night"]["FG_YELLOW"])
+FG_RED = str(THEMES["tokyo-night"]["FG_RED"])
+FG_ORANGE = str(THEMES["tokyo-night"]["FG_ORANGE"])
+FG_BORDER = str(THEMES["tokyo-night"]["FG_BORDER"])
+FG_CARD_BORDER = str(THEMES["tokyo-night"]["FG_CARD_BORDER"])
 
-SERIES_COLORS = [
-    "\x1b[38;2;147;197;253m",
-    "\x1b[38;2;134;239;172m",
-    "\x1b[38;2;253;224;138m",
-    "\x1b[38;2;196;181;253m",
-    "\x1b[38;2;103;232;249m",
-    "\x1b[38;2;252;165;165m",
-]
+BG_OUTER = str(THEMES["tokyo-night"]["BG_OUTER"])
+BG_DARK = str(THEMES["tokyo-night"]["BG_DARK"])
+BG_SURFACE = str(THEMES["tokyo-night"]["BG_SURFACE"])
+BG_PRIMARY = str(THEMES["tokyo-night"]["BG_PRIMARY"])
+BG_FOCUS = str(THEMES["tokyo-night"]["BG_FOCUS"])
+BG_DANGER = str(THEMES["tokyo-night"]["BG_DANGER"])
+BG_SUCCESS = str(THEMES["tokyo-night"]["BG_SUCCESS"])
+BG_WARN = str(THEMES["tokyo-night"]["BG_WARN"])
+BG_INFO = str(THEMES["tokyo-night"]["BG_INFO"])
+BG_NEUTRAL = str(THEMES["tokyo-night"]["BG_NEUTRAL"])
+
+SERIES_COLORS: list[str] = list(THEMES["tokyo-night"]["SERIES_COLORS"])  # type: ignore[arg-type]
+
+
+def get_border_set() -> BorderSet:
+    return BORDER_SETS.get(CURRENT_BORDER_STYLE, BORDER_SETS["rounded"])
+
+
+def get_text_style() -> TextStyle:
+    return TEXT_STYLES.get(CURRENT_TEXT_STYLE, TEXT_STYLES["crisp"])
+
+
+def apply_theme(
+    theme_name: str | None = None,
+    *,
+    border_style: str | None = None,
+    text_style: str | None = None,
+) -> tuple[str, str, str]:
+    """Update active theme and appearance tokens across all loaded TUI modules."""
+    global CURRENT_THEME, CURRENT_BORDER_STYLE, CURRENT_TEXT_STYLE
+
+    if theme_name and theme_name in THEMES:
+        CURRENT_THEME = theme_name
+    if border_style and border_style in BORDER_SETS:
+        CURRENT_BORDER_STYLE = border_style
+    if text_style and text_style in TEXT_STYLES:
+        CURRENT_TEXT_STYLE = text_style
+
+    palette = THEMES[CURRENT_THEME]
+    self_mod = sys.modules[__name__]
+    for key, val in palette.items():
+        new_val = list(val) if isinstance(val, list) else str(val)
+        setattr(self_mod, key, new_val)
+
+    # Propagate updated color bindings into already-imported TUI submodules
+    for mod_name, mod in list(sys.modules.items()):
+        if not mod_name.startswith("openui_vi.tui.") or mod is None or mod is self_mod:
+            continue
+        for key in palette:
+            if hasattr(mod, key):
+                val = palette[key]
+                setattr(mod, key, list(val) if isinstance(val, list) else str(val))
+
+    return CURRENT_THEME, CURRENT_BORDER_STYLE, CURRENT_TEXT_STYLE
 
 
 def strip_ansi(s: str) -> str:

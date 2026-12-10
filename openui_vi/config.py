@@ -1,18 +1,56 @@
-"""Configuration and secure THESYS_API_KEY resolution."""
+"""Configuration, persistent user profile, and secure API key resolution."""
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 DEFAULT_MODEL = "google/gemini-3.6-flash-free"
 DEFAULT_BASE_URL = "https://api.thesys.dev/v1"
+DEFAULT_THEME = "tokyo-night"
+DEFAULT_BORDER_STYLE = "rounded"  # rounded | sharp
+DEFAULT_TEXT_STYLE = "crisp"      # crisp | compact | airy
 CACHE_DIR = Path("/tmp/openui-vi-cache")
 
 
-def _parse_dotenv_for_key(path: Path, target_key: str) -> str | None:
+def get_config_path() -> Path:
+    override = os.environ.get("OPENUI_VI_CONFIG")
+    if override and override.strip():
+        return Path(override.strip()).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() if xdg and xdg.strip() else Path.home() / ".config"
+    return base / "openui-vi" / "config.json"
+
+
+def load_user_config(path: Path | None = None) -> dict[str, Any]:
+    cfg_path = path or get_config_path()
+    if not cfg_path.is_file():
+        return {}
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_user_config(data: dict[str, Any], path: Path | None = None) -> Path:
+    cfg_path = path or get_config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = load_user_config(cfg_path)
+    merged = {**existing, **{k: v for k, v in data.items() if v is not None}}
+    cfg_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(cfg_path, 0o600)
+    except OSError:
+        pass
+    return cfg_path
+
+
+def _parse_dotenv_for_key(path: Path, target_keys: tuple[str, ...]) -> str | None:
     if not path.is_file():
         return None
     try:
@@ -28,7 +66,7 @@ def _parse_dotenv_for_key(path: Path, target_key: str) -> str | None:
         if "=" not in line:
             continue
         k, v = line.split("=", 1)
-        if k.strip() != target_key:
+        if k.strip() not in target_keys:
             continue
         val = v.strip()
         if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
@@ -39,12 +77,19 @@ def _parse_dotenv_for_key(path: Path, target_key: str) -> str | None:
 
 
 def resolve_api_key(explicit_key: str | None = None) -> str | None:
-    """Resolve THESYS_API_KEY from explicit arg, env, or .env files. Never logs key."""
+    """Resolve API key from explicit arg, env exports, user config, or .env files. Never logs key."""
     if explicit_key and explicit_key.strip():
         return explicit_key.strip()
-    env_val = os.environ.get("THESYS_API_KEY")
-    if env_val and env_val.strip():
-        return env_val.strip()
+
+    for env_name in ("OPENUI_API_KEY", "THESYS_API_KEY", "OPENAI_API_KEY"):
+        env_val = os.environ.get(env_name)
+        if env_val and env_val.strip():
+            return env_val.strip()
+
+    user_cfg = load_user_config()
+    cfg_key = user_cfg.get("api_key")
+    if isinstance(cfg_key, str) and cfg_key.strip():
+        return cfg_key.strip()
 
     cwd = Path.cwd()
     repo_root = Path(__file__).resolve().parent.parent
@@ -56,21 +101,69 @@ def resolve_api_key(explicit_key: str | None = None) -> str | None:
         repo_root.parent / "openui.nvim" / ".env",
         Path.home() / ".env",
     ]
+    key_names = ("OPENUI_API_KEY", "THESYS_API_KEY", "OPENAI_API_KEY")
     for candidate in candidates:
-        found = _parse_dotenv_for_key(candidate, "THESYS_API_KEY")
+        found = _parse_dotenv_for_key(candidate, key_names)
         if found:
             return found
     return None
 
 
+def resolve_setting(
+    explicit: str | None,
+    env_names: tuple[str, ...],
+    config_key: str,
+    default: str,
+) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip()
+    for env_name in env_names:
+        val = os.environ.get(env_name)
+        if val and val.strip():
+            return val.strip()
+    user_cfg = load_user_config()
+    cfg_val = user_cfg.get(config_key)
+    if isinstance(cfg_val, str) and cfg_val.strip():
+        return cfg_val.strip()
+    return default
+
+
 @dataclass
 class AppConfig:
+    profile_name: str = "default"
     model: str = DEFAULT_MODEL
     base_url: str = DEFAULT_BASE_URL
     api_key: str | None = None
+    theme: str = DEFAULT_THEME
+    border_style: str = DEFAULT_BORDER_STYLE
+    text_style: str = DEFAULT_TEXT_STYLE
     cache_dir: Path = field(default_factory=lambda: CACHE_DIR)
     max_tool_rounds: int = 5
     image_protocol: str = "auto"  # auto | kitty | sixel | halfblock | none
+
+    @classmethod
+    def from_sources(
+        cls,
+        *,
+        profile_name: str | None = None,
+        model: str | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        theme: str | None = None,
+        border_style: str | None = None,
+        text_style: str | None = None,
+        image_protocol: str = "auto",
+    ) -> "AppConfig":
+        return cls(
+            profile_name=resolve_setting(profile_name, ("OPENUI_PROFILE_NAME",), "profile_name", "default"),
+            model=resolve_setting(model, ("OPENUI_MODEL", "OPENAI_MODEL"), "model", DEFAULT_MODEL),
+            base_url=resolve_setting(base_url, ("OPENUI_BASE_URL", "OPENAI_BASE_URL"), "base_url", DEFAULT_BASE_URL),
+            api_key=resolve_api_key(api_key),
+            theme=resolve_setting(theme, ("OPENUI_THEME",), "theme", DEFAULT_THEME),
+            border_style=resolve_setting(border_style, ("OPENUI_BORDER_STYLE",), "border_style", DEFAULT_BORDER_STYLE),
+            text_style=resolve_setting(text_style, ("OPENUI_TEXT_STYLE",), "text_style", DEFAULT_TEXT_STYLE),
+            image_protocol=image_protocol,
+        )
 
     def get_api_key(self) -> str | None:
         return resolve_api_key(self.api_key)

@@ -31,6 +31,8 @@ from .ansi import (
     ITALIC,
     RESET,
     REVERSE,
+    get_border_set,
+    get_text_style,
     pad_ansi,
     truncate_ansi,
     visible_len,
@@ -308,23 +310,29 @@ def _wrap_box(
     title: str | None = None,
     focused: bool = False,
 ) -> RenderedBlock:
+    bs = get_border_set()
+    ts = get_text_style()
     bcol = f"{BOLD}{FG_YELLOW}" if focused else border_col
     inner_w = max(8, width - 4)
     lines: list[str] = []
     if title:
         lbl = f" {truncate_ansi(title, max(4, inner_w - 2))} "
         rem = max(0, width - 3 - visible_len(lbl))
-        lines.append(f"{bcol}╭─{RESET}{BOLD}{FG_HEADER}{lbl}{RESET}{bcol}{'─' * rem}╮{RESET}")
+        lines.append(f"{bcol}{bs.tl}{bs.h}{RESET}{BOLD}{FG_HEADER}{lbl}{RESET}{bcol}{bs.h * rem}{bs.tr}{RESET}")
     else:
-        lines.append(f"{bcol}╭{'─' * (width - 2)}╮{RESET}")
+        lines.append(f"{bcol}{bs.tl}{bs.h * (width - 2)}{bs.tr}{RESET}")
 
     content = inner.lines or [""]
+    if ts.card_gap_y > 0:
+        lines.append(f"{bcol}{bs.v}{RESET}{' ' * (width - 2)}{bcol}{bs.v}{RESET}")
     for l in content:
         padded = pad_ansi(truncate_ansi(l, inner_w), inner_w)
-        lines.append(f"{bcol}│{RESET} {padded} {bcol}│{RESET}")
+        lines.append(f"{bcol}{bs.v}{RESET} {padded} {bcol}{bs.v}{RESET}")
+    if ts.card_gap_y > 0:
+        lines.append(f"{bcol}{bs.v}{RESET}{' ' * (width - 2)}{bcol}{bs.v}{RESET}")
 
-    lines.append(f"{bcol}╰{'─' * (width - 2)}╯{RESET}")
-    sf, si = _shift_block(inner, 1, 2)
+    lines.append(f"{bcol}{bs.bl}{bs.h * (width - 2)}{bs.br}{RESET}")
+    sf, si = _shift_block(inner, 1 + ts.card_gap_y, 2)
     return RenderedBlock(lines=lines, focusables=sf, images=si, modals=list(inner.modals))
 
 
@@ -576,16 +584,18 @@ def _render_table(node: ElementNode, ctx: RenderContext, width: int) -> Rendered
                     if isinstance(raw, ElementNode):
                         cell_lines[ci][ri] = render_node(raw, ctx, col_widths[ci])
 
-    def b_line(l: str, m: str, r: str) -> str:
-        return f"{FG_BORDER}{l}" + m.join("─" * (w + 2) for w in col_widths) + f"{r}{RESET}"
+    bs = get_border_set()
 
-    lines = [b_line("┌", "┬", "┐")]
+    def b_line(l: str, m: str, r: str) -> str:
+        return f"{FG_BORDER}{l}" + m.join(bs.h * (w + 2) for w in col_widths) + f"{r}{RESET}"
+
+    lines = [b_line(bs.tl, bs.tt, bs.tr)]
     hdr_cells = []
     for ci, (lbl, _) in enumerate(col_defs):
         t = pad_ansi(truncate_ansi(lbl, col_widths[ci]), col_widths[ci])
-        hdr_cells.append(f" {BOLD}{FG_YELLOW}{t}{RESET} ")
-    lines.append(f"{FG_BORDER}│{RESET}" + f"{FG_BORDER}│{RESET}".join(hdr_cells) + f"{FG_BORDER}│{RESET}")
-    lines.append(b_line("├", "┼", "┤"))
+        hdr_cells.append(f" {BOLD}{FG_ACCENT}{t}{RESET} ")
+    lines.append(f"{FG_BORDER}{bs.v}{RESET}" + f"{FG_BORDER}{bs.v}{RESET}".join(hdr_cells) + f"{FG_BORDER}{bs.v}{RESET}")
+    lines.append(b_line(bs.lt, bs.x, bs.rt))
 
     has_multiline = any(
         len(cell_lines[ci][ri].lines) > 1
@@ -610,11 +620,11 @@ def _render_table(node: ElementNode, ctx: RenderContext, width: int) -> Rendered
                     focs.extend(sf)
                     imgs.extend(si)
                 byte_col += col_widths[ci] + 3
-            lines.append(f"{FG_BORDER}│{RESET}" + f"{FG_BORDER}│{RESET}".join(row_cells) + f"{FG_BORDER}│{RESET}")
+            lines.append(f"{FG_BORDER}{bs.v}{RESET}" + f"{FG_BORDER}{bs.v}{RESET}".join(row_cells) + f"{FG_BORDER}{bs.v}{RESET}")
         if has_multiline and ri < row_count - 1:
-            lines.append(b_line("├", "┼", "┤"))
+            lines.append(b_line(bs.lt, bs.x, bs.rt))
 
-    lines.append(b_line("└", "┴", "┘"))
+    lines.append(b_line(bs.bl, bs.bt, bs.br))
     return RenderedBlock(lines=lines, focusables=focs, images=imgs)
 
 

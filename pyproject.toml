@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openui-vi"
-version = "0.1.0"
+version = "2.0.0"
 description = "Zero-browser, Vim-native terminal OS and OpenUI Lang 1.0 renderer"
 readme = "README.md"
 license = { text = "MIT" }

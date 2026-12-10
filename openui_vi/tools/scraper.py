@@ -207,17 +207,83 @@ async def get_anime_details(anime_id: int | str) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
+def _extract_meta(body: str, key: str) -> str:
+    patterns = (
+        rf'<meta[^>]+(?:property|name)=["\']{re.escape(key)}["\'][^>]+content=["\']([^"\']+)["\']',
+        rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']{re.escape(key)}["\']',
+    )
+    for pat in patterns:
+        m = re.search(pat, body, re.IGNORECASE)
+        if m:
+            return _clean_text(m.group(1), 400)
+    return ""
+
+
 async def fetch_webpage(url: str, max_chars: int = 4000) -> dict[str, Any]:
-    """Fetch a public HTTP/HTTPS webpage and extract title, image URLs, and clean text."""
+    """Fetch a public HTTP/HTTPS webpage and extract OpenGraph metadata, headings, images, and clean text."""
     if not url.startswith(("http://", "https://")):
         return {"error": "Only http:// and https:// URLs are supported"}
     try:
         body = await _curl_get_text(url)
         m_title = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
-        title = _clean_text(m_title.group(1), 200) if m_title else url
+        og_title = _extract_meta(body, "og:title")
+        title = og_title or (_clean_text(m_title.group(1), 200) if m_title else url)
+        description = _extract_meta(body, "og:description") or _extract_meta(body, "description")
+        og_image = _extract_meta(body, "og:image")
+
+        headings = [
+            _clean_text(h, 120)
+            for h in re.findall(r"<h[12][^>]*>(.*?)</h[12]>", body, re.IGNORECASE | re.DOTALL)[:8]
+        ]
+        headings = [h for h in headings if h]
+
         imgs = re.findall(r'<img[^>]+src=["\'](https?://[^"\']+)["\']', body, re.IGNORECASE)[:8]
-        cleaned = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", body, flags=re.IGNORECASE | re.DOTALL)
+        if og_image and og_image.startswith(("http://", "https://")) and og_image not in imgs:
+            imgs.insert(0, og_image)
+
+        cleaned = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", body, flags=re.IGNORECASE | re.DOTALL)
         text = _clean_text(cleaned, max_chars)
-        return {"url": url, "title": title, "images": imgs, "text": text}
+        return {
+            "url": url,
+            "title": title,
+            "description": description,
+            "headings": headings,
+            "images": imgs[:8],
+            "text": text,
+        }
     except Exception as exc:
         return {"url": url, "error": str(exc)}
+
+
+async def fetch_hackernews(limit: int = 8) -> dict[str, Any]:
+    """Fetch top Hacker News stories via the official Firebase JSON API."""
+    limit = max(1, min(15, int(limit or 8)))
+    try:
+        ids = json.loads(await _curl_get_text("https://hacker-news.firebaseio.com/v0/topstories.json"))[:limit]
+        stories = await asyncio.gather(
+            *(_curl_get_text(f"https://hacker-news.firebaseio.com/v0/item/{sid}.json") for sid in ids),
+            return_exceptions=True,
+        )
+        items: list[dict[str, Any]] = []
+        for raw in stories:
+            if isinstance(raw, Exception):
+                continue
+            row = json.loads(raw)
+            if not isinstance(row, dict) or not row.get("title"):
+                continue
+            story_url = row.get("url") or f"https://news.ycombinator.com/item?id={row.get('id')}"
+            domain = urllib.parse.urlparse(story_url).netloc.replace("www.", "") or "news.ycombinator.com"
+            items.append(
+                {
+                    "id": row.get("id"),
+                    "title": str(row.get("title")),
+                    "by": str(row.get("by") or ""),
+                    "score": int(row.get("score") or 0),
+                    "comments": int(row.get("descendants") or 0),
+                    "domain": domain,
+                    "url": story_url,
+                }
+            )
+        return {"source": "hacker-news", "count": len(items), "items": items}
+    except Exception as exc:
+        return {"error": str(exc), "items": []}

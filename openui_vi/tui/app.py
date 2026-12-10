@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..config import AppConfig
+from ..config import AppConfig, save_user_config
 from ..demo import (
     DEMO_ANIME_PROGRAM,
     build_demo_anime_detail,
@@ -48,6 +48,7 @@ from .ansi import (
     FG_TEXT,
     FG_YELLOW,
     RESET,
+    apply_theme,
     pad_ansi,
     strip_ansi,
     truncate_ansi,
@@ -58,6 +59,7 @@ from .components import Focusable, ImageSlot, ModalSpec, RenderedBlock, RenderCo
 from .image import ImageManager, ImagePlacement
 from .refinement import build_local_refinement_patch, is_refinement_prompt
 from .terminal import TerminalScreen
+from .themes import BORDER_STYLE_NAMES, TEXT_STYLE_NAMES, THEME_NAMES
 from .welcome import build_welcome_program, register_welcome_images
 
 _SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -102,7 +104,10 @@ class OpenUIViApp:
         self.need_redraw = True
         self.raw_mode = False
 
-        self.theme_name = "midnight"  # "midnight" | "ansi256"
+        self.theme_name = config.theme
+        self.border_style = config.border_style
+        self.text_style = config.text_style
+        apply_theme(self.theme_name, border_style=self.border_style, text_style=self.text_style)
         self.active_pane = "UI"  # "UI" | "CHAT"
         self.vim_mode = "NORMAL"  # "NORMAL" | "INSERT" | "COMMAND" | "SEARCH"
 
@@ -908,8 +913,62 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
             self.is_streaming = False
             self.status_text = f"{len(skills)} skills loaded"
         elif head == "theme":
-            self.theme_name = "ansi256" if (arg == "256" or self.theme_name == "midnight") else "midnight"
+            if arg and arg in THEME_NAMES:
+                self.theme_name = arg
+            elif not arg:
+                idx = THEME_NAMES.index(self.theme_name) if self.theme_name in THEME_NAMES else 0
+                self.theme_name = THEME_NAMES[(idx + 1) % len(THEME_NAMES)]
+            else:
+                self.toast_message = f"Themes: {', '.join(THEME_NAMES)}"
+                return
+            apply_theme(self.theme_name, border_style=self.border_style, text_style=self.text_style)
+            save_user_config({"theme": self.theme_name})
             self.toast_message = f"Theme: {self.theme_name}"
+        elif head == "border":
+            if arg and arg in BORDER_STYLE_NAMES:
+                self.border_style = arg
+            elif not arg:
+                self.border_style = "sharp" if self.border_style == "rounded" else "rounded"
+            else:
+                self.toast_message = f"Borders: {', '.join(BORDER_STYLE_NAMES)}"
+                return
+            apply_theme(self.theme_name, border_style=self.border_style, text_style=self.text_style)
+            save_user_config({"border_style": self.border_style})
+            self.toast_message = f"Border: {self.border_style}"
+        elif head in ("style", "appearance"):
+            if arg and arg in TEXT_STYLE_NAMES:
+                self.text_style = arg
+            elif not arg:
+                idx = TEXT_STYLE_NAMES.index(self.text_style) if self.text_style in TEXT_STYLE_NAMES else 0
+                self.text_style = TEXT_STYLE_NAMES[(idx + 1) % len(TEXT_STYLE_NAMES)]
+            else:
+                self.toast_message = f"Styles: {', '.join(TEXT_STYLE_NAMES)}"
+                return
+            apply_theme(self.theme_name, border_style=self.border_style, text_style=self.text_style)
+            save_user_config({"text_style": self.text_style})
+            self.toast_message = f"Text style: {self.text_style}"
+        elif head == "config":
+            has_key = "configured" if self.config.get_api_key() else "not set (use viframe --setup or export OPENUI_API_KEY)"
+            rows_json = json.dumps(
+                [
+                    {"setting": "Profile Name", "value": self.config.profile_name},
+                    {"setting": "Base URL", "value": self.config.base_url},
+                    {"setting": "Model", "value": self.config.model},
+                    {"setting": "API Key", "value": has_key},
+                    {"setting": "Theme", "value": self.theme_name},
+                    {"setting": "Border Style", "value": self.border_style},
+                    {"setting": "Text Style", "value": self.text_style},
+                ]
+            )
+            prog = f"""root = Card([hdr, tbl, tip])
+hdr = CardHeader("viframe Configuration", "Run `viframe --setup` or use :theme / :border / :style")
+cfg = {rows_json}
+tbl = Table([Col("Setting", cfg.setting), Col("Value", cfg.value)])
+tip = Callout("info", "Env Overrides", "export OPENUI_API_KEY / THESYS_API_KEY, OPENUI_BASE_URL, OPENUI_MODEL")"""
+            self._start_new_stream("Configuration", push_stack=True)
+            self.stream_parser.push(prog, is_final=True)
+            self.is_streaming = False
+            self.status_text = "config"
         elif head == "open" and arg:
             self.launch_prompt(arg if arg.startswith("http") else f"https://{arg}", push_stack=True)
         elif head == "export":
