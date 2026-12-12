@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import AppConfig, save_user_config
+from ..onboarding import run_tui_setup
 from ..demo import (
     DEMO_ANIME_PROGRAM,
     build_demo_anime_detail,
@@ -969,6 +970,20 @@ tip = Callout("info", "Env Overrides", "export OPENUI_API_KEY / THESYS_API_KEY, 
             self.stream_parser.push(prog, is_final=True)
             self.is_streaming = False
             self.status_text = "config"
+        elif head == "setup":
+            if self.screen._entered:
+                self.screen.exit()
+                new_cfg = run_tui_setup(self.config)
+                self.screen.enter()
+            else:
+                new_cfg = run_tui_setup(self.config)
+            self.config = new_cfg
+            self.theme_name = new_cfg.theme
+            self.border_style = new_cfg.border_style
+            self.text_style = new_cfg.text_style
+            apply_theme(self.theme_name, border_style=self.border_style, text_style=self.text_style)
+            self.need_redraw = True
+            self.toast_message = f"Updated: {self.theme_name} · {self.border_style} · {self.text_style}"
         elif head == "open" and arg:
             self.launch_prompt(arg if arg.startswith("http") else f"https://{arg}", push_stack=True)
         elif head == "export":

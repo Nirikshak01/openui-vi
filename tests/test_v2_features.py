@@ -9,11 +9,12 @@ from pathlib import Path
 
 from openui_vi.config import AppConfig, load_user_config, save_user_config
 from openui_vi.lang import parse_program
-from openui_vi.onboarding import run_onboarding
+from openui_vi.onboarding import render_setup_frame, run_onboarding
 from openui_vi.skills import get_registry
 from openui_vi.tui import components
 from openui_vi.tui.ansi import apply_theme, strip_ansi
 from openui_vi.tui.diagrams import render_flow_diagram
+from openui_vi.tui.themes import THEME_NAMES
 
 
 class V2FeaturesTests(unittest.TestCase):
@@ -141,6 +142,31 @@ class V2FeaturesTests(unittest.TestCase):
             }
         )
         self.assertIn("Git Workspace (main)", git_prog)
+
+    def test_centered_setup_studio_renders_live_preview_and_all_themes(self) -> None:
+        self.assertGreaterEqual(len(THEME_NAMES), 8)
+        for theme in ("tokyo-night", "dracula", "kanagawa", "rose-pine"):
+            lines = render_setup_frame(
+                cols=110,
+                rows=34,
+                fields={
+                    "profile_name": "Jasmin",
+                    "api_key": "sk-secret",
+                    "base_url": "https://api.thesys.dev/v1",
+                    "model": "google/gemini-3.6-flash-free",
+                    "theme": theme,
+                    "border_style": "rounded",
+                    "text_style": "vibrant",
+                },
+                cursor_idx=4,
+                editing_text=False,
+            )
+            self.assertEqual(len(lines), 34)
+            plain = "\n".join(strip_ansi(l) for l in lines)
+            self.assertIn("Setup & Theme Studio", plain)
+            self.assertIn("Live Theme Preview", plain)
+            self.assertIn(theme, plain)
+            self.assertNotIn("sk-secret", plain)
 
 
 if __name__ == "__main__":

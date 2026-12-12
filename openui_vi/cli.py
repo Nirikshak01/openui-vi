@@ -11,6 +11,7 @@ from .config import DEFAULT_BASE_URL, DEFAULT_MODEL, AppConfig
 from .nvim_bridge import run_json_lines
 from .onboarding import run_onboarding, should_run_onboarding
 from .tui.app import OpenUIViApp
+from .tui.themes import BORDER_STYLE_NAMES, TEXT_STYLE_NAMES, THEME_NAMES
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -37,21 +38,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--base-url", default=None, help=f"OpenAI-compatible Base URL (default: {DEFAULT_BASE_URL})")
     p.add_argument(
         "--theme",
-        choices=["tokyo-night", "midnight", "catppuccin", "gruvbox", "nord"],
+        choices=list(THEME_NAMES),
         default=None,
         help="Color theme preset",
     )
     p.add_argument(
         "--border",
-        choices=["rounded", "sharp"],
+        choices=list(BORDER_STYLE_NAMES),
         default=None,
         help="Box border style (rounded or sharp)",
     )
     p.add_argument(
         "--text-style",
-        choices=["crisp", "compact", "airy"],
+        choices=list(TEXT_STYLE_NAMES),
         default=None,
-        help="Typography / spacing density",
+        help="Text color & typography style",
     )
     p.add_argument(
         "--image-protocol",

@@ -37,17 +37,20 @@ def load_user_config(path: Path | None = None) -> dict[str, Any]:
         return {}
 
 
-def save_user_config(data: dict[str, Any], path: Path | None = None) -> Path:
+def save_user_config(data: dict[str, Any], path: Path | None = None) -> Path | None:
     cfg_path = path or get_config_path()
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    existing = load_user_config(cfg_path)
-    merged = {**existing, **{k: v for k, v in data.items() if v is not None}}
-    cfg_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
     try:
-        os.chmod(cfg_path, 0o600)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = load_user_config(cfg_path)
+        merged = {**existing, **{k: v for k, v in data.items() if v is not None}}
+        cfg_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(cfg_path, 0o600)
+        except OSError:
+            pass
+        return cfg_path
     except OSError:
-        pass
-    return cfg_path
+        return None
 
 
 def _parse_dotenv_for_key(path: Path, target_keys: tuple[str, ...]) -> str | None:

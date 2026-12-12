@@ -687,13 +687,23 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
     if t in ("CardHeader", "InlineHeader"):
         title = _arg(node, 0, "title", "")
         subtitle = _arg(node, 1, "subtitle", _arg(node, 1, "description", ""))
+        ts = get_text_style()
+        if ts.color_mode == "vibrant":
+            t_col, s_col = f"{BOLD}{FG_ACCENT}", f"{ITALIC}{FG_CYAN}"
+        elif ts.color_mode == "minimal":
+            t_col, s_col = f"{BOLD}{FG_HEADER}", f"{FG_MUTED}"
+        elif ts.color_mode == "airy":
+            t_col, s_col = f"{BOLD}{FG_HEADER}", f"{ITALIC}{FG_ACCENT}"
+        else:
+            t_col, s_col = f"{BOLD}{FG_HEADER}", f"{ITALIC}{FG_SUBTITLE}"
         lines: list[str] = []
         if title:
-            for l in wrap_plain(format_unicode_math(str(title)), w):
-                lines.append(f"{BOLD}{FG_HEADER}{l}{RESET}")
+            prefixed = f"{ts.header_prefix}{title}" if ts.header_prefix else str(title)
+            for l in wrap_plain(format_unicode_math(prefixed), w):
+                lines.append(f"{t_col}{l}{RESET}")
         if subtitle:
             for l in wrap_plain(format_unicode_math(str(subtitle)), w):
-                lines.append(f"{ITALIC}{FG_SUBTITLE}{l}{RESET}")
+                lines.append(f"{s_col}{l}{RESET}")
         return RenderedBlock(lines=lines)
 
     if t in ("Divider", "Separator"):
@@ -859,13 +869,16 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
     if t in ("TextContent", "Text"):
         txt = format_unicode_math(str(_arg(node, 0, "text", "")))
         size = str(_arg(node, 1, "size", _arg(node, 1, "variant", "default")))
+        ts = get_text_style()
         style = FG_TEXT
         if size in ("large", "large-heavy", "heading"):
-            style = f"{BOLD}{FG_HEADER}"
+            style = f"{BOLD}{FG_ACCENT if ts.color_mode == 'vibrant' else FG_HEADER}"
         elif size == "small-heavy":
-            style = f"{BOLD}{FG_SUBTITLE}"
+            style = f"{BOLD}{FG_CYAN if ts.color_mode == 'vibrant' else FG_SUBTITLE}"
         elif size == "small":
-            style = FG_MUTED
+            style = FG_SUBTITLE if ts.color_mode == "vibrant" else FG_MUTED
+        elif ts.color_mode == "minimal":
+            style = FG_SUBTITLE
         return RenderedBlock(lines=[f"{style}{l}{RESET}" for l in wrap_plain(txt, w)])
 
     if t == "BoldText":
