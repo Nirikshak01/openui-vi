@@ -15,13 +15,14 @@ class SystemSkill(Skill):
     description = "Live host CPU load, RAM/disk usage, top processes, and telemetry charts"
     triggers = (
         "system metrics",
-        "system",
+        "host system",
+        "system info",
         "top processes",
         "processes",
         "cpu",
         "ram",
-        "memory",
-        "disk",
+        "memory usage",
+        "disk usage",
         "control center",
         "diagnostics",
     )

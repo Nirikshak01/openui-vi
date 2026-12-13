@@ -157,7 +157,10 @@ class TerminalScreen:
                 return "BS"
             if ch == "\t":
                 return "TAB"
+            if ch == "\x10":
+                return "CTRL_P"
             if ch == "\x04":
+                return "CTRL_D"
                 return "CTRL_D"
             if ch == "\x15":
                 return "CTRL_U"
@@ -190,6 +193,8 @@ class TerminalScreen:
                 break
 
         seq = seq_bytes.decode("utf-8", errors="replace")
+        if seq == " " or seq == "[32;3u":
+            return "ALT_SPACE"
         m_sgr = re.match(r"^\[<(\d+);(\d+);(\d+)([Mm])", seq)
         if m_sgr:
             btn = int(m_sgr.group(1))

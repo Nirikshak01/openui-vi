@@ -27,7 +27,7 @@ class AppEndToEndTests(unittest.TestCase):
 
             app._render_ui()
             frame_txt = "\n".join(strip_ansi(l) for l in captured_frames[-1][0])
-            self.assertIn("CHAT & TRACE", frame_txt)
+            self.assertIn("CHAT ·", frame_txt)
             self.assertIn("OPENUI RENDER", frame_txt)
             self.assertIn("Service & System Control Center", frame_txt)
             self.assertIn("Streaming Render Pipeline", frame_txt)
@@ -96,7 +96,7 @@ class AppEndToEndTests(unittest.TestCase):
         frame_txt = "\n".join(strip_ansi(l) for l in raw_frame)
         self.assertIn("welcome to viframe by openui", frame_txt)
         self.assertIn("Auto-Discovered Skills (8)", frame_txt)
-        self.assertIn("VIframe - openui studio", frame_txt)
+        self.assertIn("CHAT ·", frame_txt)
         self.assertIn("hello viframe", frame_txt)
         self.assertIn("INSERT", frame_txt)
         # Verify opaque #0d1017 background wraps body rows (preventing terminal transparency bleed)

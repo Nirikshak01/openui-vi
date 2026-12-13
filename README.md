@@ -10,7 +10,7 @@ Built for **Burn The Chat (OpenUI Buildathon)** — **Renderer Track**
 
 [![OpenUI Lang 1.0](https://img.shields.io/badge/OpenUI%20Lang-1.0%20Conformant-60a5fa?style=flat-square)](https://www.openui.com)
 [![Spec Fixtures](https://img.shields.io/badge/Spec%20Fixtures-59%2F59%20Passing-4ade80?style=flat-square)](#verification)
-[![Test Suite](https://img.shields.io/badge/Tests-35%2F35%20Passing-4ade80?style=flat-square)](#verification)
+[![Test Suite](https://img.shields.io/badge/Tests-59%2F59%20Passing-4ade80?style=flat-square)](#verification)
 [![License: MIT](https://img.shields.io/badge/License-MIT-e4e4ea?style=flat-square)](./LICENSE)
 
 <br />
@@ -141,12 +141,31 @@ It is auto-discovered at startup and immediately available to natural-language r
 
 ---
 
+## 1-Minute Demo Script
+
+1. **0:00–0:15 — Launch & Component Gallery**: Run `./bin/viframe --demo` (or `viframe` for live mode), then type `:components` to showcase nested `Table`s, `Flow` diagrams, `CandlestickChart`, `BarChart`, `Form` controls, and `ImageCard`s.
+2. **0:15–0:30 — Live Skill + Zero-LLM Drill-Down**: Press `i`, type `latest anime`, press `<CR>`. Focus an anime card in the right pane and press `<CR>` on **Open Details** to open the full poster + synopsis detail view locally without an LLM call.
+3. **0:30–0:45 — Command Palette & Live Themes**: Press `Ctrl+P` (or `Alt+Space`) to open the Command Palette, select **Setup & Theme Studio** (`:setup`) or **Cycle Color Theme** (`:theme`) to switch live between `tokyo-night`, `catppuccin`, `dracula`, `gruvbox`, `nord`, `kanagawa`, and `rose-pine` with `rounded`/`sharp` borders.
+4. **0:45–1:00 — Multi-Turn & Inspection**: Press `t` to expand/collapse chat traces, `e` to inspect the live OpenUI Lang 1.0 source + JSON payload, and `Backspace` to pop the navigation stack.
+
+---
+
+## Known Limits
+
+- **2D Matrix Charts**: `HeatmapChart` and `CalendarHeatmap` are not yet implemented in terminal rendering.
+- **Modifier-Only Keys**: Terminals/WMs intercept bare `Alt` press-release, so the Command Palette uses `Ctrl+P` (with `Alt+Space` when forwarded by the terminal).
+- **Terminal Image Protocols**: High-res inline images require Kitty or Sixel support; other terminals automatically fall back to 24-bit TrueColor half-block (`▀`) rendering.
+- **Offline / No-Key Mode**: Without an API key (or if disk/network is unavailable), deterministic skills and `--demo` continue working locally, while free-form AI prompts require a valid key in `--setup` or `export`.
+
+---
+
 ## Verification
 
 ```bash
 python3 demo_split.py
 python3 -m unittest discover -s tests -t . -v
 ```
+*(59/59 unit & integration tests passing; 59/59 official OpenUI Lang 1.0 spec fixtures passing when `../openui-ref` is present.)*
 
 ---
 

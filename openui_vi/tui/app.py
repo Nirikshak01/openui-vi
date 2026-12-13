@@ -58,6 +58,7 @@ from .ansi import (
 )
 from .components import Focusable, ImageSlot, ModalSpec, RenderedBlock, RenderContext, render_document, render_node
 from .image import ImageManager, ImagePlacement
+from .palette import PALETTE_ITEMS, build_clean_chat_lines, build_palette_lines
 from .refinement import build_local_refinement_patch, is_refinement_prompt
 from .terminal import TerminalScreen
 from .themes import BORDER_STYLE_NAMES, TEXT_STYLE_NAMES, THEME_NAMES
@@ -143,6 +144,8 @@ class OpenUIViApp:
 
         self.show_help = False
         self.show_inspector = False
+        self.palette_open = False
+        self.palette_idx = 0
         self.last_tool_data: Any = None
 
         self.stream_parser = StreamingParser()
@@ -292,28 +295,100 @@ class OpenUIViApp:
                         f"{len(skills)} live skills ready ({', '.join(s.name for s in skills)})",
                         "OpenUI Lang 1.0 + Kitty/Sixel/Half-block renderer online",
                     ],
-                    text="Type a prompt below and press <CR> — e.g. 'latest popular anime', 'bitcoin price', or ':components'.",
+                    trace_collapsed=True,
+                    text="Type a prompt below (`i`) or press `Ctrl+P` for commands.",
                 )
             )
         self.need_redraw = True
 
+    def _ensure_system_message(self) -> None:
+        sys_msg = {"role": "system", "content": build_system_prompt(edit_mode=False)}
+        if not self.messages:
+            self.messages = [sys_msg]
+        elif self.messages[0].get("role") != "system":
+            self.messages.insert(0, sys_msg)
+
+    def _record_skill_turn(self, user_prompt: str, skill_name: str, data: dict[str, Any], program: str) -> None:
+        self._ensure_system_message()
+        if not self.messages or self.messages[-1].get("role") != "user" or self.messages[-1].get("content") != user_prompt:
+            self.messages.append({"role": "user", "content": user_prompt})
+        compact_data = json.dumps(data, ensure_ascii=False, default=str)[:2500]
+        self.messages.append(
+            {
+                "role": "assistant",
+                "content": f"[Skill `{skill_name}` data: {compact_data}]\n\n{program}",
+            }
+        )
+
+    def _launch_skill_detail(
+        self,
+        skill: Any,
+        *,
+        item_id: str,
+        title: str,
+        source: str,
+        push_stack: bool = True,
+    ) -> None:
+        prompt_label = f"Details: {title}"
+        self.chat_log.append(ChatEntry(role="user", text=prompt_label))
+        self.chat_log.append(ChatEntry(role="assistant", skill_name=skill.name, text="", stage="loading details", traces=[f"Local drill-down -> {skill.name}.detail({item_id})"], trace_collapsed=True))
+        self._start_new_stream(f"{skill.name} · {truncate_ansi(title, 32)}", push_stack=push_stack)
+
+        async def _run_detail() -> None:
+            try:
+                data = await skill.detail(item_id=item_id, title=title, source=source, trace=self._add_trace)
+                self.last_tool_data = data
+                program = skill.render_detail(data)
+                summary = f"Loaded details for {title}."
+                self._record_skill_turn(prompt_label, skill.name, data, program)
+                if self.chat_log and self.chat_log[-1].role == "assistant":
+                    self.chat_log[-1].raw_data = data
+                    self.chat_log[-1].text = summary
+                    self.chat_log[-1].stage = ""
+
+                def _on_done() -> None:
+                    self.stream_parser.finish()
+                    self.is_streaming = False
+                    self.last_latency_ms = int((time.monotonic() - self._start_ts) * 1000)
+                    self.status_text = f"Detail ({skill.name})"
+                    self._mark_dirty()
+
+                await stream_text_chunks(
+                    program,
+                    on_delta=lambda ch: (self.stream_parser.push(ch, is_final=False), self._mark_dirty()),
+                    on_done=_on_done,
+                    chunk_size=64,
+                    interval=0.008,
+                )
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                self.is_streaming = False
+                self.error_message = f"Detail `{skill.name}` error: {exc}"
+                self.status_text = "Error"
+                self._mark_dirty()
+
+        self._stream_task = asyncio.create_task(_run_detail())
+
     def launch_prompt(self, user_prompt: str, edit_mode: bool = False, push_stack: bool = False) -> None:
-        """Route user prompt through demo mode, auto-discovered Skills, or OpenUI Gateway."""
+        """Route user prompt: LLM with skill tools when key is set; skill templates as offline fallback."""
         if not edit_mode and user_prompt not in ("ops_diag", "ops_form") and not user_prompt.startswith(("ops_deployed", "anime_detail")):
             self.chat_log.append(ChatEntry(role="user", text=user_prompt))
-            self.chat_log.append(ChatEntry(role="assistant", text="", stage="thinking", traces=["Routing request..."]))
+            self.chat_log.append(ChatEntry(role="assistant", text="", stage="thinking", traces=["Routing request..."], trace_collapsed=True))
 
         if self.demo_mode:
             self._launch_demo_for_prompt(user_prompt, push_stack=push_stack)
             return
 
-        # 1. Check auto-discovered live Skills (unless editing existing non-skill UI)
-        matched_skill = None if edit_mode else self.skill_registry.match(user_prompt)
+        has_key = bool(self.config.get_api_key())
+
+        # 1. Offline / No-Key Fallback: deterministic auto-discovered Skills
+        matched_skill = None if (edit_mode or has_key) else self.skill_registry.match(user_prompt)
         if matched_skill is not None:
             self._start_new_stream(f"{matched_skill.name} · {truncate_ansi(user_prompt, 32)}", push_stack=push_stack)
             if self.chat_log and self.chat_log[-1].role == "assistant":
                 self.chat_log[-1].skill_name = matched_skill.name
-                self.chat_log[-1].traces = [f"Matched skill `{matched_skill.name}`"]
+                self.chat_log[-1].traces = [f"Offline / No-Key Fallback -> `{matched_skill.name}` template"]
 
             async def _run_skill() -> None:
                 try:
@@ -327,7 +402,8 @@ class OpenUIViApp:
                     if hasattr(matched_skill, "summarize"):
                         summary = str(matched_skill.summarize(data) or "")
                     if not summary:
-                        summary = str(data.get("summary") or f"Here are the latest {matched_skill.name} results ({data.get('source', 'live')}).")
+                        summary = str(data.get("summary") or f"Offline template `{matched_skill.name}` ({data.get('source', 'live')}).")
+                    self._record_skill_turn(user_prompt, matched_skill.name, data, program)
                     if self.chat_log and self.chat_log[-1].role == "assistant":
                         self.chat_log[-1].raw_data = data
                         self.chat_log[-1].text = ""
@@ -351,7 +427,7 @@ class OpenUIViApp:
                             self.chat_log[-1].stage = ""
                         self.is_streaming = False
                         self.last_latency_ms = int((time.monotonic() - self._start_ts) * 1000)
-                        self.status_text = f"Ready ({matched_skill.name})"
+                        self.status_text = f"Offline ({matched_skill.name})"
                         self._mark_dirty()
 
                     await stream_text_chunks(
@@ -446,13 +522,11 @@ class OpenUIViApp:
             )
             return
 
-        # 3. Full OpenUI Gateway + tool-calling loop
+        # 3. Full OpenUI Gateway + tool-calling loop (preserves conversation history)
         self._start_new_stream(truncate_ansi(user_prompt, 42), push_stack=push_stack)
         self._add_trace("Thinking / Running tools...")
-        self.messages = [
-            {"role": "system", "content": build_system_prompt(edit_mode=False)},
-            {"role": "user", "content": user_prompt},
-        ]
+        self._ensure_system_message()
+        self.messages.append({"role": "user", "content": user_prompt})
 
         def on_delta(d: str) -> None:
             self.stream_parser.push(d, is_final=False)
@@ -462,8 +536,9 @@ class OpenUIViApp:
                     self.chat_log[-1].text = "Streaming OpenUI Lang UI to right pane..."
             self.need_redraw = True
 
-        def on_done(_full: str) -> None:
+        def on_done(full: str) -> None:
             self.stream_parser.finish()
+            self.messages.append({"role": "assistant", "content": full})
             self.is_streaming = False
             self.last_latency_ms = int((time.monotonic() - self._start_ts) * 1000)
             self.status_text = "Ready"
@@ -608,46 +683,16 @@ class OpenUIViApp:
         return blk, blk.modals
 
     def _build_chat_lines(self, width: int) -> list[str]:
-        lines: list[str] = [
-            f"{BOLD}{FG_HEADER}{SPLASH_LOGO[0]}{RESET} {FG_MUTED}v0.1{RESET}",
-            f"{FG_BORDER}{'─' * width}{RESET}",
-        ]
-        if not self.chat_log:
-            lines.append(f"{FG_MUTED}Type `i` to ask anything (anime, crypto, github, :open <url>).{RESET}")
-        for entry in self.chat_log:
-            if entry.role == "user":
-                for idx, wl in enumerate(wrap_plain(entry.text, max(10, width - 2))):
-                    prefix = f"{FG_ACCENT}> {RESET}" if idx == 0 else "  "
-                    lines.append(prefix + f"{BOLD}{FG_TEXT}{wl}{RESET}")
-            else:
-                tag = f" ({entry.skill_name})" if entry.skill_name else ""
-                lines.append(f"{FG_GREEN}●{RESET} {FG_SUBTITLE}viframe{tag}{RESET}")
-                if entry.traces:
-                    if entry.trace_collapsed:
-                        lines.append(f"  {FG_MUTED}▸ {len(entry.traces)} trace steps (press `t` to expand){RESET}")
-                    else:
-                        for ti, tr in enumerate(entry.traces):
-                            branch = "└─" if ti == len(entry.traces) - 1 else "├─"
-                            lines.append(f"  {FG_BORDER}{branch}{RESET} {FG_MUTED}{truncate_ansi(tr, max(8, width - 6))}{RESET}")
-                if self.is_streaming and entry is self.chat_log[-1] and entry.stage:
-                    spin = _SPINNER[self.spinner_idx % len(_SPINNER)]
-                    lines.append(f"  {FG_YELLOW}{spin} {truncate_ansi(entry.stage, max(8, width - 8))}...{RESET}")
-                if entry.text:
-                    for wl in wrap_plain(entry.text, max(10, width - 2)):
-                        lines.append(f"  {FG_TEXT}{wl}{RESET}")
-            lines.append("")
-
-        # Search highlight pass if search_query active
-        if self.search_query:
-            qlow = self.search_query.lower()
-            out: list[str] = []
-            for l in lines:
-                if qlow in strip_ansi(l).lower():
-                    out.append(f"{BG_SURFACE}{l}{RESET}")
-                else:
-                    out.append(l)
-            return out
-        return lines
+        return build_clean_chat_lines(
+            self.chat_log,
+            width,
+            model_name=self.config.model,
+            skill_count=len(self.skill_registry.skills),
+            has_key=bool(self.config.get_api_key()),
+            is_streaming=self.is_streaming,
+            spinner_idx=self.spinner_idx,
+            search_query=self.search_query,
+        )
 
     def _render_ui(self) -> None:
         cols, rows = self.screen.get_size()
@@ -737,11 +782,11 @@ class OpenUIViApp:
         chat_hdr_col = f"{BOLD}{FG_ACCENT}" if self.active_pane == "CHAT" else FG_MUTED
         ui_hdr_col = f"{BOLD}{FG_ACCENT}" if self.active_pane == "UI" else FG_MUTED
         if split_mode:
-            lh = pad_ansi(f" {chat_hdr_col}VIframe - openui studio{RESET} {FG_MUTED}· CHAT & TRACE{RESET}", left_w).replace(RESET, RESET + BG_DARK)
+            lh = pad_ansi(f" {chat_hdr_col}CHAT{RESET} {FG_MUTED}· {self.theme_name}{RESET}", left_w).replace(RESET, RESET + BG_DARK)
             rh = pad_ansi(f"  {ui_hdr_col}OPENUI RENDER{RESET} {FG_MUTED}({len(self.focusables)} widgets){RESET}", right_w).replace(RESET, RESET + BG_DARK)
             pane_bar = f"{BG_DARK}{lh}{FG_BORDER}│{BG_DARK}{rh}{RESET}"
         else:
-            lbl = "VIframe - openui studio · CHAT & TRACE" if self.active_pane == "CHAT" else "OPENUI RENDER"
+            lbl = "CHAT" if self.active_pane == "CHAT" else "OPENUI RENDER"
             pane_bar = f"{BG_DARK}{pad_ansi(f' {BOLD}{FG_ACCENT}{lbl}{RESET}', cols).replace(RESET, RESET + BG_DARK)}{RESET}"
 
         # Assemble body rows
@@ -800,7 +845,10 @@ class OpenUIViApp:
                 if 0 <= r_idx < len(frame_lines):
                     frame_lines[r_idx] = f"{BG_OUTER}{' ' * (left - 1)}{bl}{RESET}"
 
-        if self.show_help:
+        if self.palette_open:
+            pw = min(cols - 4, 62)
+            _draw_overlay("Command Palette (Ctrl+P / Alt+Space)", build_palette_lines(self.palette_idx, pw), pw)
+        elif self.show_help:
             help_lines = [
                 f"{BOLD}{FG_HEADER}Navigation & Modes{RESET}",
                 "  <Tab>      Switch pane (CHAT <-> UI)      i / a     Enter INSERT chat mode",
@@ -868,7 +916,7 @@ class OpenUIViApp:
             mode_pill = f" {BG_PRIMARY}{BOLD} {self.vim_mode} {RESET}"
             pane_pill = f" {FG_ACCENT}[{self.active_pane}]{RESET}"
             toast = f"  {FG_GREEN}{self.toast_message}{RESET}" if self.toast_message else ""
-            hints = f"  {FG_MUTED}[i] Chat  [Tab] Pane  [CR] Open  [Space] Toggle  [e] Source  [:] Cmd  [?] Help  [q] Quit{RESET}"
+            hints = f"  {FG_MUTED}[i] Chat  [Ctrl+P] Palette  [Tab] Pane  [CR] Open  [t] Trace  [:] Cmd  [?] Help  [q] Quit{RESET}"
             pct = f" {FG_CYAN}{int(round((self.scroll_y / max(1, max_scroll)) * 100)) if max_scroll else 100}%{RESET} "
             left_b = truncate_ansi(mode_pill + pane_pill + toast + hints, max(12, cols - visible_len(pct) - 1))
             gap_b = max(1, cols - visible_len(left_b) - visible_len(pct))
@@ -949,7 +997,8 @@ tbl = Table([Col("Skill", sk.name), Col("Triggers", sk.triggers), Col("Descripti
             save_user_config({"text_style": self.text_style})
             self.toast_message = f"Text style: {self.text_style}"
         elif head == "config":
-            has_key = "configured" if self.config.get_api_key() else "not set (use viframe --setup or export OPENUI_API_KEY)"
+            key_src = self.config.get_api_key_source()
+            has_key = f"configured ({key_src})" if self.config.get_api_key() else f"not set ({key_src})"
             rows_json = json.dumps(
                 [
                     {"setting": "Profile Name", "value": self.config.profile_name},
@@ -1036,12 +1085,27 @@ tip = Callout("info", "Env Overrides", "export OPENUI_API_KEY / THESYS_API_KEY, 
                     self.toast_message = "Copied to clipboard" if ok else f"Text: {txt[:30]}"
                 elif st.name == "DrillDown":
                     title = str(st.params.get("title") or (st.ordered_args[0] if st.ordered_args else foc.label))
-                    query = str(st.params.get("query") or (st.ordered_args[1] if len(st.ordered_args) > 1 else title))
+                    skill_name = str(st.params.get("query") or (st.ordered_args[1] if len(st.ordered_args) > 1 else ""))
                     item_id = st.ordered_args[2] if len(st.ordered_args) > 2 else (foc.drill_payload or {}).get("id")
+                    source = (
+                        str(st.ordered_args[3])
+                        if len(st.ordered_args) > 3
+                        else str((self.last_tool_data or {}).get("source") or "")
+                    )
                     if self.demo_mode:
-                        self._launch_demo_for_prompt(query, push_stack=True)
+                        self._launch_demo_for_prompt(skill_name or title, push_stack=True)
                     else:
-                        self.launch_prompt(f"Show full details for {title} (id={item_id})", push_stack=True)
+                        sk = self.skill_registry.get(skill_name)
+                        if sk is not None:
+                            self._launch_skill_detail(
+                                sk,
+                                item_id=str(item_id or ""),
+                                title=title,
+                                source=source,
+                                push_stack=True,
+                            )
+                        else:
+                            self.launch_prompt(f"Show full details for {title} (id={item_id})", push_stack=True)
                     return
             elif st.type == "ToAssistant":
                 if foc.form_name and foc.form_name in self.form_state:
@@ -1127,6 +1191,28 @@ tip = Callout("info", "Env Overrides", "export OPENUI_API_KEY / THESYS_API_KEY, 
 
         if key == "CTRL_C":
             self.running = False
+            return
+
+        if key in ("CTRL_P", "ALT_SPACE"):
+            self.palette_open = not self.palette_open
+            self.need_redraw = True
+            return
+
+        if self.palette_open:
+            if key in ("ESC", "q"):
+                self.palette_open = False
+            elif key in ("j", "DOWN", "TAB"):
+                self.palette_idx = (self.palette_idx + 1) % len(PALETTE_ITEMS)
+            elif key in ("k", "UP", "SHIFT_TAB"):
+                self.palette_idx = (self.palette_idx - 1) % len(PALETTE_ITEMS)
+            elif key == "CR":
+                _, _, action_cmd = PALETTE_ITEMS[self.palette_idx]
+                self.palette_open = False
+                if action_cmd.startswith(":"):
+                    self._run_command(action_cmd)
+                elif action_cmd.startswith("key:"):
+                    self._handle_key(action_cmd.split(":", 1)[1])
+            self.need_redraw = True
             return
 
         if key in ("SCROLL_UP", "SCROLL_DOWN"):

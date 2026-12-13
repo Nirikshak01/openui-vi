@@ -5,11 +5,30 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..skills import get_registry
 from .math_engine import solve_and_plot
 from .scraper import fetch_top_anime, fetch_webpage, get_anime_details
 from .system import get_system_metrics
 
 TOOL_DECLARATIONS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "run_skill",
+            "description": "Run a live openui-vi skill plugin (anime, movies, crypto, github, hackernews, web, system, git) to fetch real-time data.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill": {
+                        "type": "string",
+                        "description": "Skill name: anime, movies, crypto, github, hackernews, web, system, or git.",
+                    },
+                    "query": {"type": "string", "description": "Search query, URL, or prompt for the skill."},
+                },
+                "required": ["skill", "query"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -92,8 +111,14 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
 
 
 async def execute_tool(name: str, args: dict[str, Any] | None = None) -> Any:
-    """Execute a registered live tool asynchronously and return JSON-serializable output."""
+    """Execute a registered live skill or tool asynchronously and return JSON-serializable output."""
     a = args or {}
+    if name == "run_skill":
+        sk_name = str(a.get("skill", "")).strip()
+        sk = get_registry().get(sk_name)
+        if sk is None:
+            return {"error": f"Unknown skill: {sk_name}"}
+        return await sk.fetch(str(a.get("query", "")))
     if name == "fetch_top_anime":
         return await fetch_top_anime(
             filter_kind=str(a.get("filter_kind", "bypopularity")),
@@ -101,8 +126,11 @@ async def execute_tool(name: str, args: dict[str, Any] | None = None) -> Any:
             query=a.get("query"),
         )
     if name == "get_anime_details":
-        return await get_anime_details(a.get("anime_id", ""))
+        return await get_anime_details(a.get("anime_id", ""), source=str(a.get("source", "")))
     if name == "fetch_webpage":
+        sk = get_registry().get("web")
+        if sk is not None:
+            return await sk.fetch(str(a.get("url", "")))
         return await fetch_webpage(str(a.get("url", "")), int(a.get("max_chars", 4000)))
     if name == "solve_and_plot":
         return solve_and_plot(
@@ -112,6 +140,9 @@ async def execute_tool(name: str, args: dict[str, Any] | None = None) -> Any:
             points=int(a.get("points", 25)),
         )
     if name == "get_system_metrics":
+        sk = get_registry().get("system")
+        if sk is not None:
+            return await sk.fetch(f"system metrics top {int(a.get('top_n', 8))}")
         return get_system_metrics(top_n=int(a.get("top_n", 8)))
     return {"error": f"Unknown tool: {name}"}
 

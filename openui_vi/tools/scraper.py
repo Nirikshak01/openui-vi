@@ -121,12 +121,15 @@ async def fetch_top_anime(filter_kind: str = "bypopularity", limit: int = 8, que
         return {"source": "jikan.moe", "count": len(items), "items": items}
     except Exception as exc:
         try:
-            gql = """
-            query ($perPage: Int, $search: String) {
-              Page(page: 1, perPage: $perPage) {
-                media(type: ANIME, sort: POPULARITY_DESC, search: $search, isAdult: false) {
+            is_airing = (filter_kind or "").lower() == "airing" and not (query and query.strip())
+            status_clause = ", status: RELEASING" if is_airing else ""
+            sort_mode = "TRENDING_DESC" if is_airing else "POPULARITY_DESC"
+            gql = f"""
+            query ($perPage: Int, $search: String) {{
+              Page(page: 1, perPage: $perPage) {{
+                media(type: ANIME, sort: {sort_mode}{status_clause}, search: $search, isAdult: false) {{
                   id
-                  title { english romaji native }
+                  title {{ english romaji native }}
                   averageScore
                   episodes
                   status
@@ -135,10 +138,10 @@ async def fetch_top_anime(filter_kind: str = "bypopularity", limit: int = 8, que
                   genres
                   description(asHtml: false)
                   siteUrl
-                  coverImage { large medium }
-                }
-              }
-            }
+                  coverImage {{ large medium }}
+                }}
+              }}
+            }}
             """
             res_json = await _curl_post_json(
                 _ANILIST_URL,
@@ -169,12 +172,57 @@ async def fetch_top_anime(filter_kind: str = "bypopularity", limit: int = 8, que
             return {"error": f"Anime fetch failed: {exc}; fallback failed: {exc2}", "items": []}
 
 
-async def get_anime_details(anime_id: int | str) -> dict[str, Any]:
-    """Fetch full details for a single anime by MAL ID (or search by title if non-numeric)."""
+async def get_anime_details(anime_id: int | str, source: str = "") -> dict[str, Any]:
+    """Fetch full details for a single anime by AniList/MAL ID (or search by title if non-numeric)."""
     if not str(anime_id).isdigit():
         res = await fetch_top_anime(query=str(anime_id), limit=1)
         items = res.get("items") or []
         return items[0] if items else {"error": f"No anime found for {anime_id}"}
+
+    if source == "anilist.co":
+        try:
+            gql = """
+            query ($id: Int) {
+              Media(id: $id, type: ANIME) {
+                id
+                title { english romaji native }
+                averageScore
+                episodes
+                duration
+                status
+                seasonYear
+                season
+                genres
+                studios(isMain: true) { nodes { name } }
+                description(asHtml: false)
+                siteUrl
+                coverImage { extraLarge large medium }
+              }
+            }
+            """
+            res_json = await _curl_post_json(_ANILIST_URL, {"query": gql, "variables": {"id": int(anime_id)}})
+            m = res_json.get("data", {}).get("Media") or {}
+            if m:
+                t = m.get("title", {})
+                studios = [n.get("name", "") for n in ((m.get("studios") or {}).get("nodes") or []) if n.get("name")]
+                return {
+                    "id": m.get("id"),
+                    "source": "anilist.co",
+                    "title": t.get("english") or t.get("romaji") or "Unknown",
+                    "title_jp": t.get("native") or "",
+                    "score": round((m.get("averageScore") or 0) / 10.0, 2),
+                    "episodes": m.get("episodes"),
+                    "duration": f"{m['duration']} min" if m.get("duration") else "",
+                    "status": m.get("status") or "",
+                    "aired": f"{m.get('season') or ''} {m.get('seasonYear') or ''}".strip(),
+                    "genres": m.get("genres") or [],
+                    "studios": studios,
+                    "poster_url": (m.get("coverImage") or {}).get("extraLarge") or (m.get("coverImage") or {}).get("large") or "",
+                    "url": m.get("siteUrl") or "",
+                    "synopsis": _clean_text(m.get("description"), 1400),
+                }
+        except Exception as exc:
+            return {"error": str(exc)}
 
     try:
         row = json.loads(await _curl_get_text(f"{_JIKAN_BASE}/anime/{anime_id}/full")).get("data", {})

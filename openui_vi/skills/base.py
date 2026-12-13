@@ -38,3 +38,24 @@ class Skill(ABC):
     @abstractmethod
     def render(self, data: dict[str, Any]) -> str:
         """Render fetched data into valid OpenUI Lang 1.0."""
+
+    async def detail(
+        self,
+        item_id: str,
+        title: str = "",
+        source: str = "",
+        trace: SkillTrace | None = None,
+    ) -> dict[str, Any]:
+        """Fetch detailed data for a single item on drill-down (no LLM required)."""
+        return {"id": item_id, "title": title, "source": source}
+
+    def render_detail(self, data: dict[str, Any]) -> str:
+        """Render drill-down item details into valid OpenUI Lang 1.0."""
+        import json as _json
+        title = str(data.get("title") or data.get("id") or "Details")
+        subtitle = str(data.get("source") or self.name)
+        body = str(data.get("synopsis") or data.get("summary") or _json.dumps(data, indent=2)[:1200])
+        return f"""root = Card([hdr, body, back])
+hdr = CardHeader({_json.dumps(title)}, {_json.dumps(subtitle)})
+body = MarkDownRenderer({_json.dumps(body)})
+back = Button("Back", @ToAssistant("back"), "secondary")"""

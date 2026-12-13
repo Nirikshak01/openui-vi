@@ -43,9 +43,10 @@ async def stream_gateway_with_tools(
     """Run Gateway Chat Completions SSE via curl -N with multi-round local tool execution."""
     api_key = config.get_api_key()
     if not api_key:
+        src = config.get_api_key_source()
         on_error(
-            "THESYS_API_KEY not found.\n"
-            "Run: npx @openuidev/cli@latest generate-api-key\n"
+            f"API key not found (source: {src}).\n"
+            "Run `viframe --setup` or export THESYS_API_KEY / OPENUI_API_KEY.\n"
             "Or launch offline simulator: openui-vi --demo"
         )
         return

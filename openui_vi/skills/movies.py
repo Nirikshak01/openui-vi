@@ -91,6 +91,62 @@ kpis = Grid([Metric("Titles", "" + @Count(shows), "Live", "up"), Metric("Avg Rat
 tbl_div = Divider("Ratings Table")
 tbl = Table([Col("Title", shows.title), Col("Rating", shows.score), Col("Genres", shows.genres), Col("Status", shows.status)])
 cards_div = Divider("Poster Cards")
-cards_grid = Grid(@Each(shows, "m", ImageCard(m.poster, m.title, "movies details · ★" + m.score, Tag(m.genres, null, "sm", "info"), @DrillDown(m.title, "movies", m.id))), 2)
+cards_grid = Grid(@Each(shows, "m", ImageCard(m.poster, m.title, "movies details · ★" + m.score, Tag(m.genres, null, "sm", "info"), @DrillDown(m.title, "movies", m.id, "api.tvmaze.com"))), 2)
 chart_div = Divider("Rating Breakdown")
 chart = HorizontalBarChart(shows.title, [Series("Rating", shows.score)])"""
+
+    async def detail(
+        self,
+        item_id: str,
+        title: str = "",
+        source: str = "",
+        trace: SkillTrace | None = None,
+    ) -> dict[str, Any]:
+        if not str(item_id).isdigit():
+            return {"id": item_id, "title": title or item_id, "source": source or "api.tvmaze.com"}
+        cache_key = f"movies:detail:{item_id}"
+        cached = GLOBAL_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        if trace:
+            trace(f"Fetching TVMaze show {item_id}...")
+        try:
+            s = await http_get_json(f"https://api.tvmaze.com/shows/{item_id}", timeout=10.0, retries=1)
+            img = (s.get("image") or {}).get("original") or (s.get("image") or {}).get("medium") or ""
+            summary = re.sub(r"<[^>]+>", "", html.unescape(s.get("summary") or "")).strip()[:1200]
+            data = {
+                "id": str(s.get("id") or item_id),
+                "source": "api.tvmaze.com",
+                "title": str(s.get("name") or title or "Show"),
+                "score": float((s.get("rating") or {}).get("average") or 0),
+                "genres": s.get("genres") or ["Drama"],
+                "status": str(s.get("status") or ""),
+                "premiered": str(s.get("premiered") or ""),
+                "poster_url": img,
+                "url": str(s.get("url") or ""),
+                "summary": summary,
+            }
+            GLOBAL_CACHE.set(cache_key, data, ttl=300.0)
+            return data
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    def render_detail(self, data: dict[str, Any]) -> str:
+        if data.get("error"):
+            return f'root = Card([Callout("error", "Show Detail Failed", {json.dumps(str(data["error"]))}), Button("Back", @ToAssistant("back"), "secondary")])'
+        title = str(data.get("title") or "Show Details")
+        sub = f"{data.get('status', '')} · Premiered {data.get('premiered', '')}".strip(" ·")
+        poster = str(data.get("poster_url") or "")
+        img_stmt = f"poster = Image({json.dumps(poster)}, {json.dumps(title)})" if poster else 'poster = TextContent("No poster", "small")'
+        genres = [str(g) for g in (data.get("genres") or ["Drama"])[:5]]
+        summary = str(data.get("summary") or "No summary available.")
+        url = str(data.get("url") or "")
+        open_btn = f', Button("Open Page", @OpenUrl({json.dumps(url)}), "primary")' if url else ""
+        return f"""root = Card([hdr, poster, kpis, tags, div, syn, acts])
+hdr = CardHeader({json.dumps(title)}, {json.dumps(sub or "TVMaze")})
+{img_stmt}
+kpis = Grid([Metric("Rating", {json.dumps(str(data.get("score") or "?"))}, "/ 10", "up"), Metric("Status", {json.dumps(str(data.get("status") or "?"))}, "TVMaze", "neutral")], 2)
+tags = Tags({json.dumps(genres)})
+div = Divider("Summary")
+syn = MarkDownRenderer({json.dumps(summary)})
+acts = Buttons([Button("Back", @ToAssistant("back"), "secondary"){open_btn}], "row")"""

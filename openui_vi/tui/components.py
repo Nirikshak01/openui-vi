@@ -50,6 +50,7 @@ from .charts import (
 from .diagrams import render_flow_diagram
 from .image import ImageManager
 from .markdown import format_unicode_math, highlight_code_line, render_markdown
+from .widgets_extra import render_calendar, render_citation, render_funnel_chart, render_skeleton, render_tool_status
 
 
 @dataclass
@@ -885,8 +886,8 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
         txt = format_unicode_math(str(_arg(node, 0, "text", "")))
         return RenderedBlock(lines=[f"{BOLD}{FG_TEXT}{l}{RESET}" for l in wrap_plain(txt, w)])
 
-    if t in ("MarkDownRenderer", "Markdown"):
-        return RenderedBlock(lines=render_markdown(str(_arg(node, 0, "textMarkdown", "")), w))
+    if t in ("MarkDownRenderer", "Markdown", "InlineMarkdownRenderer", "TextBlock"):
+        return RenderedBlock(lines=render_markdown(str(_arg(node, 0, "textMarkdown", _arg(node, 0, "text", ""))), w))
 
     if t == "CodeBlock":
         lang = str(_arg(node, 0, "language", "text"))
@@ -1009,17 +1010,18 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
         return RenderedBlock(lines=lines)
 
     # ── Charts ──
-    if t in ("BarChart", "BarChartCondensed"):
+    if t in ("BarChart", "BarChartCondensed", "MiniBarChart"):
         labels = _arg(node, 0, "labels", [])
         series = _extract_chart_series(_arg(node, 1, "series", []))
-        return RenderedBlock(lines=render_bar_chart(labels if isinstance(labels, list) else [], series, w))
+        h = 4 if t == "MiniBarChart" else 7
+        return RenderedBlock(lines=render_bar_chart(labels if isinstance(labels, list) else [], series, w, height=h))
 
-    if t in ("LineChart", "LineChartCondensed", "Sparkline"):
+    if t in ("LineChart", "LineChartCondensed", "Sparkline", "MiniLineChart"):
         labels = _arg(node, 0, "labels", [])
         series = _extract_chart_series(_arg(node, 1, "series", []))
         return RenderedBlock(lines=render_line_or_area_chart(labels if isinstance(labels, list) else [], series, w, fill_area=False))
 
-    if t in ("AreaChart", "AreaChartCondensed"):
+    if t in ("AreaChart", "AreaChartCondensed", "MiniAreaChart"):
         labels = _arg(node, 0, "labels", [])
         series = _extract_chart_series(_arg(node, 1, "series", []))
         return RenderedBlock(lines=render_line_or_area_chart(labels if isinstance(labels, list) else [], series, w, fill_area=True))
@@ -1029,12 +1031,17 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
         series = _extract_chart_series(_arg(node, 1, "series", []))
         return RenderedBlock(lines=render_horizontal_bar_chart(labels if isinstance(labels, list) else [], series, w))
 
+    if t == "FunnelChart":
+        labels = _arg(node, 0, "labels", [])
+        raw_vals = _arg(node, 1, "values", [])
+        return RenderedBlock(lines=render_funnel_chart(labels if isinstance(labels, list) else [], raw_vals if isinstance(raw_vals, list) else [], w))
+
     if t == "RadarChart":
         labels = _arg(node, 0, "labels", [])
         series = _extract_chart_series(_arg(node, 1, "series", []))
         return RenderedBlock(lines=render_radar_chart(labels if isinstance(labels, list) else [], series, w))
 
-    if t in ("PieChart", "RadialChart", "SingleStackedBarChart"):
+    if t in ("PieChart", "RadialChart", "SingleStackedBarChart", "SegmentedBar"):
         a0 = _arg(node, 0)
         a1 = _arg(node, 1)
         slices: list[tuple[str, float]] = []
@@ -1164,10 +1171,10 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
             lines.append("".join(row_parts))
         return RenderedBlock(lines=lines, focusables=focs)
 
-    if t in ("Tag", "Badge"):
+    if t in ("Tag", "Badge", "IconTag"):
         text = str(_arg(node, 0, "text", ""))
-        icon = _arg(node, 1, "icon") if t == "Tag" else None
-        variant = str(_arg(node, 3, "variant", _arg(node, 1, "color", "neutral")) if t == "Tag" else _arg(node, 1, "variant", "neutral"))
+        icon = _arg(node, 1, "icon") if t in ("Tag", "IconTag") else None
+        variant = str(_arg(node, 3, "variant", _arg(node, 1, "color", "neutral")) if t in ("Tag", "IconTag") else _arg(node, 1, "variant", "neutral"))
         st = _BADGE_STYLE.get(variant, BG_NEUTRAL)
         prefix = (_icon_glyph(icon) + " ") if icon else ""
         pill = f" {prefix}{text} "
@@ -1574,7 +1581,7 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
             ],
         )
 
-    if t in ("CheckBoxGroup", "SwitchGroup"):
+    if t in ("CheckBoxGroup", "SwitchGroup", "ToggleGroup"):
         gname = str(_arg(node, 0, "name", "group"))
         items = _arg(node, 1, "items", [])
         bvar = _binding(node, 3, "value")
@@ -1816,6 +1823,24 @@ def render_node(node: Any, ctx: RenderContext, width: int | None = None) -> Rend
         if hint:
             blks.append(RenderedBlock(lines=[f"{FG_MUTED}{hint}{RESET}"]))
         return _compose_vertical(blks, gap_lines=0)
+
+    if t in ("Skeleton", "DotMatrixLoader"):
+        return RenderedBlock(lines=render_skeleton(str(_arg(node, 0, "label", "Loading...")), w))
+
+    if t in ("Citation", "SourceFaviconImage"):
+        title = str(_arg(node, 0, "title", _arg(node, 0, "domain", "Source")))
+        return RenderedBlock(lines=render_citation(title, str(_arg(node, 1, "url", "")), w))
+
+    if t in ("ToolCall", "ToolResult"):
+        name = str(_arg(node, 0, "name", _arg(node, 0, "toolName", "tool")))
+        status = str(_arg(node, 1, "status", _arg(node, 1, "result", "ok")))
+        return RenderedBlock(lines=render_tool_status(name, status, w))
+
+    if t == "Calendar":
+        year = int(_arg(node, 0, "year", 2026) or 2026)
+        month = int(_arg(node, 1, "month", 12) or 12)
+        sel_day = int(_arg(node, 2, "selectedDay", 0) or 0)
+        return RenderedBlock(lines=render_calendar(year, month, sel_day))
 
     # Graceful fallback for unknown / future components
     blks = [render_node(a, ctx, w) for a in node.ordered_args if a is not None]

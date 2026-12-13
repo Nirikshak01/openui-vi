@@ -14,6 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Clone official OpenUI spec fixtures (openui-ref)
+        run: git clone --depth 1 https://github.com/thesysdev/openui.git ../openui-ref
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"

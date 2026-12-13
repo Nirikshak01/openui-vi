@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from ..tools.scraper import fetch_top_anime
+from ..tools.scraper import fetch_top_anime, get_anime_details
 from .base import Skill, SkillTrace
 from .ttl_cache import GLOBAL_CACHE
 
@@ -54,6 +54,7 @@ class AnimeSkill(Skill):
         cards_data = [
             {
                 "id": str(it.get("id") or idx),
+                "source": str(data.get("source") or ""),
                 "title": str(it.get("title") or "Unknown"),
                 "score": it.get("score") or 0,
                 "eps": str(it.get("episodes") or "?"),
@@ -71,6 +72,51 @@ kpis = Grid([Metric("Results", "" + @Count(items), "Live", "up"), Metric("Avg Sc
 tbl_div = Divider("Latest Anime Table")
 tbl = Table([Col("Title", items.title), Col("Score", items.score), Col("Eps", items.eps), Col("Genres", @Each(items, "g", List(g.genres, "bullet")))])
 cards_div = Divider("Anime Poster Cards")
-cards_grid = Grid(@Each(items, "a", ImageCard(a.poster, a.title, "anime details · ★" + a.score, Tag(a.genre, null, "sm", "info"), @DrillDown(a.title, "anime", a.id))), 2)
+cards_grid = Grid(@Each(items, "a", ImageCard(a.poster, a.title, "anime details · ★" + a.score, Tag(a.genre, null, "sm", "info"), @DrillDown(a.title, "anime", a.id, a.source))), 2)
 chart_div = Divider("Score Comparison")
 chart = BarChart(items.title, [Series("Score", items.score)])"""
+
+    async def detail(
+        self,
+        item_id: str,
+        title: str = "",
+        source: str = "",
+        trace: SkillTrace | None = None,
+    ) -> dict[str, Any]:
+        cache_key = f"anime:detail:{source}:{item_id or title}"
+        cached = GLOBAL_CACHE.get(cache_key)
+        if cached is not None:
+            if trace:
+                trace(f"Cache hit -> {title or item_id}")
+            return cached
+        if trace:
+            trace(f"Fetching anime details ({source or 'jikan'})...")
+        target = item_id if str(item_id).isdigit() else (title or item_id)
+        data = await get_anime_details(target, source=source)
+        if data and not data.get("error"):
+            GLOBAL_CACHE.set(cache_key, data, ttl=300.0)
+        return data
+
+    def render_detail(self, data: dict[str, Any]) -> str:
+        if data.get("error"):
+            return f'root = Card([Callout("error", "Anime Detail Failed", {json.dumps(str(data["error"]))}), Button("Back", @ToAssistant("back"), "secondary")])'
+        title = str(data.get("title") or "Anime Details")
+        jp = str(data.get("title_jp") or "")
+        sub = f"{jp} · {data.get('status', '')} · {data.get('aired', '')}".strip(" ·")
+        poster = str(data.get("poster_url") or "")
+        score = str(data.get("score") or "?")
+        eps = str(data.get("episodes") or "?")
+        studios = ", ".join(data.get("studios") or []) or "Unknown"
+        genres = [str(g) for g in (data.get("genres") or ["Anime"])[:5]]
+        synopsis = str(data.get("synopsis") or "No synopsis available.")
+        url = str(data.get("url") or "")
+        img_stmt = f"poster = Image({json.dumps(poster)}, {json.dumps(title)})" if poster else 'poster = TextContent("No poster", "small")'
+        open_btn = f', Button("Open Page", @OpenUrl({json.dumps(url)}), "primary")' if url else ""
+        return f"""root = Card([hdr, poster, kpis, tags, div, syn, acts])
+hdr = CardHeader({json.dumps(title)}, {json.dumps(sub or "Anime Details")})
+{img_stmt}
+kpis = Grid([Metric("Score", {json.dumps(score)}, "Rating", "up"), Metric("Episodes", {json.dumps(eps)}, {json.dumps(str(data.get("duration") or ""))}, "neutral"), Metric("Studio", {json.dumps(studios[:24])}, "Main", "neutral")], 3)
+tags = Tags({json.dumps(genres)})
+div = Divider("Synopsis")
+syn = MarkDownRenderer({json.dumps(synopsis)})
+acts = Buttons([Button("Back", @ToAssistant("back"), "secondary"){open_btn}], "row")"""
